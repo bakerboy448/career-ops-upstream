@@ -33,14 +33,16 @@
 //     CAREER_OPS_WEB_ALLOWED_HOSTS. Note the loopback half is unconditional and
 //     is NOT derived from that variable.
 //
-// Nothing here closes F2, and nothing here can: Host is chosen by the client,
-// so a direct LAN request spelling `Host: localhost` satisfies the filter above.
-// Only the interface the server listens on decides who can open the connection
-// at all — see bind-host.mjs, which reads the same env value through the same
-// parseAllowedHosts so the two cannot disagree about what is exposed. The
-// division is by attacker, not by route: the bind answers callers who connect
-// directly, this module answers callers who arrive through a browser the user
-// already trusts.
+// Host is chosen by the client, so a loopback Host alone proves nothing: a
+// direct LAN or container-network peer can spell `Host: localhost`. A loopback
+// Host therefore passes only when the socket peer is loopback too. The peer
+// comes from peer-stamp.mjs, which server.mjs preloads into next: it overwrites
+// PEER_HEADER on every request with the socket's remote address, and sets
+// PEER_STAMPED_ENV so the proxy knows the header is the server's, not the
+// client's. Without that flag the peer is unknown and loopback Hosts are
+// refused. An opted-in non-loopback host still passes from any peer, so the
+// interface the server listens on (bind-host.mjs) stays the control for who can
+// connect with an honest Host at all.
 
 /** Lowercase a Host/authority, drop the port, unwrap a bracketed IPv6 literal. */
 export function normalizeHost(hostHeader) {
@@ -61,6 +63,26 @@ export function isLoopbackHost(host) {
   const h = normalizeHost(host);
   if (h === "localhost" || h === "::1") return true;
   return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+/** Request header that peer-stamp.mjs fills with the socket's remote address. */
+export const PEER_HEADER = "x-career-ops-peer";
+/** Set by peer-stamp.mjs in the server process; without it PEER_HEADER is client input. */
+export const PEER_STAMPED_ENV = "CAREER_OPS_PEER_STAMPED";
+
+/** True for a socket address in 127.0.0.0/8, ::1, or the IPv4-mapped loopback. */
+export function isLoopbackAddress(addr) {
+  if (!addr) return false;
+  const a = String(addr).trim().toLowerCase();
+  if (a === "::1") return true;
+  const v4 = a.startsWith("::ffff:") ? a.slice(7) : a;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
+}
+
+/** The socket peer from PEER_HEADER, or null when the server did not stamp it. */
+export function trustedPeer(headerValue, env) {
+  if (!env || env[PEER_STAMPED_ENV] !== "1") return null;
+  return headerValue ? String(headerValue) : null;
 }
 
 /**
@@ -127,17 +149,19 @@ function block(reason) {
  * @param {string|null} req.secFetchSite  Sec-Fetch-Site header, if any
  * @param {string|null} req.origin        Origin header, if any
  * @param {string|null} req.host          Host header
+ * @param {string|null} [req.peer]        socket remote address (trustedPeer), null if unknown
  * @param {Set<string>} req.allowedHosts  extra non-loopback hosts opted in
  * @param {Set<string>} [req.allowedOrigins] extra origins allowed to call the API
  * @returns {{ok: true} | {ok: false, status: number, reason: string}}
  */
-export function checkRequest({ secFetchSite, origin, host, allowedHosts, allowedOrigins }) {
-  // Host filter (see header — NOT the LAN control): loopback, or an opted-in
-  // host. A direct client picks its own Host, so this cannot be what closes F2.
+export function checkRequest({ secFetchSite, origin, host, peer = null, allowedHosts, allowedOrigins }) {
+  // Host filter: a loopback Host only from a loopback peer (listed or not, since
+  // the client chooses Host), or an opted-in non-loopback host.
   const normalizedHost = normalizeHost(host);
   if (!normalizedHost) return block("missing Host header");
-  const hostAllowed = isLoopbackHost(normalizedHost) || (allowedHosts && allowedHosts.has(normalizedHost));
-  if (!hostAllowed) {
+  if (isLoopbackHost(normalizedHost)) {
+    if (!isLoopbackAddress(peer)) return block("a loopback Host is accepted only from a loopback connection");
+  } else if (!(allowedHosts && allowedHosts.has(normalizedHost))) {
     return block(
       "this host is not allowed; the dashboard serves loopback only unless CAREER_OPS_WEB_ALLOWED_HOSTS opts it in",
     );
