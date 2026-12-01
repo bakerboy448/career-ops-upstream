@@ -281,7 +281,9 @@ export function reportToObservation(content, num, date, home = null) {
     const found = parsePayBands(adv);
     if (locationBanded(found)) {
       const pick = pickPayBand(found, home);
-      if (pick) {
+      // The fork's pickPayBand falls back to a "varies" span and keeps non-annual
+      // bands; salary-gap reads only an annual band picked for home.
+      if (pick && pick.matchedBy !== 'varies' && (!pick.period || pick.period === 'year') && pick.min != null && pick.max != null) {
         parsed = { min: pick.min, max: pick.max, mid: (pick.min + pick.max) / 2 };
         note += `, band: ${pick.label}`;
       } else {
