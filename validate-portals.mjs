@@ -245,6 +245,7 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'company_aliases',
   'portal_health_threshold',
   'portal_health_stale_days',
+  'workday_search_terms',
 ];
 
 export function portalTopLevelTypos(config) {

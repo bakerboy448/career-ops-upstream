@@ -253,14 +253,14 @@ test('the CLI keeps the place on the pipeline row and in scan history', () => {
     assert.equal(result.status, 0, result.stderr);
     const pipeline = readFileSync(join(root, 'data', 'pipeline.md'), 'utf8');
     assert.match(pipeline, new RegExp(`https://www.linkedin.com/jobs/view/${A} \\| Quillfeather Labs \\| Customer Success Lead \\| Austin, TX`));
-    assert.match(pipeline, new RegExp(`https://www.linkedin.com/jobs/view/${B} \\| Northwind Market \\| Floor lead \\| Remote, US`));
+    assert.match(pipeline, new RegExp(`https://www.linkedin.com/jobs/view/${B} \\| Northwind Market \\| Floor lead \\| Remote \\(US\\)`));
     const history = readFileSync(join(root, 'data', 'scan-history.tsv'), 'utf8');
     const rows = history.split('\n').filter((line) => line.startsWith('http')).map(parseScanHistoryLine);
     const policy = buildWorkplacePolicy(HOME_POLICY);
     const austin = rows.find((row) => row.url.endsWith(A));
     const remote = rows.find((row) => row.url.endsWith(B));
     assert.equal(austin.location, 'Austin, TX');
-    assert.equal(remote.location, 'Remote, US');
+    assert.equal(remote.location, 'Remote (US)');
     assert.equal(policy(austin.location, austin.title).eligible, true);
     assert.equal(policy(remote.location, remote.title).eligible, true);
   } finally {

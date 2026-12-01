@@ -84,9 +84,12 @@ function runScan(portalsYml) {
   }
 }
 
+// Fork: title_filter.positive switches Workday to search mode, which never
+// lists placeholders. Pin the board to listing mode, the path under test.
 const company = `tracked_companies:
   - name: Acme
     careers_url: https://acme.wd5.myworkdayjobs.com/acmecareers
+    workday_search: false
 `;
 
 test('placeholders whose title the scan will drop get no detail request', () => {

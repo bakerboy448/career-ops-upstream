@@ -57,6 +57,7 @@ import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './live
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { HTML_TAG_RE, stripHtmlComments } from './providers/_html-to-text.mjs';
 import { isWorkModelOnly } from './providers/greenhouse.mjs';
+import { workdayFetch } from './providers/workday.mjs';
 import { buildLocation } from './providers/hirehive.mjs';
 import { isZohoRecordClosed, parseZohoDetailPage } from './providers/zoho-recruit.mjs';
 import { extractCandidateOpportunityDetail, extractLocations } from './providers/ultipro.mjs';
@@ -306,7 +307,7 @@ async function fetchWorkdayJd(apiUrl, postingUrl, textCap, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(timeoutMs, WORKDAY_TIMEOUT_MS));
   try {
-    const res = await fetch(apiUrl, {
+    const res = await workdayFetch(apiUrl, {
       headers: { accept: 'application/json', 'user-agent': DEFAULT_USER_AGENT },
       redirect: 'error', // a redirect off the derived host is not one to follow
       signal: controller.signal,
