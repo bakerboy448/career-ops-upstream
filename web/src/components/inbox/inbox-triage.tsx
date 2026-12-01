@@ -35,7 +35,7 @@ type UndoNotice = { label: string; fn: () => Promise<void>; busy?: boolean; erro
 // The inbox as a TRIAGE surface: Abundance → Triage → Shortlist → Opt-in Score.
 // Default is the best 20 fits (never the full wall). Newest is a view toggle; "Make default" saves the choice per browser.
 // Free facets + Save/Skip narrow the list. Only "Score shortlist" spends tokens.
-export function InboxTriage({ inbox, ages = {} }: { inbox: InboxJob[]; ages?: Record<string, AwaitingAge> }) {
+export function InboxTriage({ inbox, ages = {}, scoreStates = {} }: { inbox: InboxJob[]; ages?: Record<string, AwaitingAge>; scoreStates?: Record<string, { state: string; detail: string; startedAt: string }> }) {
   const router = useRouter();
   const { jobs, ready: jobsReady, startJob } = useJobs();
   const { sections, setSections } = useEvaluationOptions();
@@ -482,6 +482,7 @@ export function InboxTriage({ inbox, ages = {} }: { inbox: InboxJob[]; ages?: Re
               reason={e.fit?.reason ?? ""}
               scored={scoreByUrl.get(e.job.url)}
               postingAge={ages[e.job.url]}
+              scoreState={scoreStates[e.job.url]}
               selected={selected.has(e.job.url)}
               shortlisted={isShortlisted(e.job.url)}
               onToggleSelect={() => toggleSelect(e.job.url)}
