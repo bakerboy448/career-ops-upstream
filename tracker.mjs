@@ -76,7 +76,7 @@ import {
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
-import { metroOfLocation } from './lib/location-normalize.mjs';
+import { metroOfLocation } from './lib/offer-fields.mjs';
 import { deriveTitleLevel } from './lib/title-level.mjs';
 import { homePlace, localizeComp, readHomeLocation } from './lib/pay-bands.mjs';
 import { normalizeUrl } from './url-key.mjs';
