@@ -52,7 +52,7 @@
  * since the last sync, so the index can never serve stale reads.
  */
 
-import { metroOfLocation } from './lib/location-normalize.mjs';
+import { metroOfLocation } from './lib/offer-fields.mjs';
 import { deriveTitleLevel } from './lib/title-level.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { readFileSync, copyFileSync, existsSync, mkdirSync, statSync } from 'fs';
