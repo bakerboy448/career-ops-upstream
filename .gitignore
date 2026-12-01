@@ -59,6 +59,7 @@ batch/*
 !batch/batch-prompt.md
 !batch/batch-prompt-match.md
 !batch/batch-runner.sh
+!batch/claude-json-log.mjs
 !batch/company-scope.mjs
 !batch/jd-rescue.mjs
 # No trailing slash, so git descends into the two keeper directories. A slashed

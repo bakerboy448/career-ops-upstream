@@ -24,6 +24,12 @@ else fail('liveness_gate_check is missing from batch-runner.sh');
 // ── contract ───────────────────────────────────────────────────────────────
 if (/^LIVENESS_GATE=false\b/m.test(SRC)) pass('the gate is off by default');
 else fail('LIVENESS_GATE must default to false');
+const gateDefaults = SRC.match(/^LIVENESS_GATE=\S+/gm) ?? [];
+if (gateDefaults.length === 1) pass('LIVENESS_GATE is set once at the top level');
+else fail(`LIVENESS_GATE is set ${gateDefaults.length} times at the top level; the last one wins silently`);
+const noGateHelp = SRC.split("USAGE\n}")[0].match(/--no-liveness-gate[^\n]*\n[^\n]*/)?.[0] ?? '';
+if (!/default: on/.test(noGateHelp)) pass('--help does not call the gate on by default');
+else fail('--help says the gate is on by default, but LIVENESS_GATE defaults to false');
 if (/--liveness-gate\) LIVENESS_GATE=true; shift ;;/.test(SRC)) pass('--liveness-gate switches it on');
 else fail('--liveness-gate is not parsed');
 if (/--liveness-gate /.test(SRC.split("USAGE\n}")[0])) pass('--liveness-gate is in --help');

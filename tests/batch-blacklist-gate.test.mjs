@@ -185,6 +185,7 @@ sleep() { :; }
 ${fn('update_state_retrying')}
 ${fn('has_report_file')}
 ${fn('log_discard')}
+${fn('report_score')}
 release_report_num() { printf '%s' "$1" > released; }
 is_decimal_number() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
 handle_result() {

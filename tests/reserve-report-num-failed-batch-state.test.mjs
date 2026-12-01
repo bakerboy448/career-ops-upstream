@@ -117,3 +117,35 @@ async function reserveIn(dir) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// A number used by a "skipped" or "completed" row with no report file must not
+// be re-issued: release frees the sentinel, and without this the next offer
+// reuses the number and two offers share one report number.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'rrn-any-status-'));
+  try {
+    mkdirSync(join(dir, 'reports'), { recursive: true });
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    mkdirSync(join(dir, 'batch'), { recursive: true });
+    writeFileSync(
+      join(dir, 'data/applications.md'),
+      '# Applications Tracker\n\n'
+      + '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n'
+      + '|---|---|---|---|---|---|---|---|---|\n'
+    );
+    writeFileSync(
+      join(dir, 'batch/batch-state.tsv'),
+      'id\turl\tstatus\tstarted\tcompleted\treport_num\tscore\terror\tretries\n'
+      + 'job-1\thttps://example.com/a\tskipped\t2026-09-01T00:00:00Z\t\t001\t\tliveness\t0\n'
+      + 'job-2\thttps://example.com/b\tcompleted\t2026-09-01T00:00:00Z\t\t002\t3.0\t-\t0\n'
+    );
+
+    const got = await reserveIn(dir);
+    assert.equal(got, '003');
+    pass(`reserve skips numbers held by skipped/completed batch-state rows → ${got}`);
+  } catch (err) {
+    fail(`reserve-report-num any-status test threw: ${err.message.split('\n')[0]}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

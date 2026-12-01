@@ -57,7 +57,7 @@ else fail('ATS API fallback block is missing from batch-runner.sh');
 // ── static checks ───────────────────────────────────────────────────────────
 
 // The fallback has to run after the curl prefetch, or it would be overwritten.
-const curlAt = SRC.indexOf('if command -v curl >/dev/null 2>&1; then');
+const curlAt = SRC.indexOf('command -v curl >/dev/null 2>&1; then');
 const apiAt = SRC.indexOf('local jd_api_words=0');
 if (curlAt !== -1 && apiAt > curlAt) pass('the API fallback runs after the curl prefetch');
 else fail('the API fallback must come after the curl prefetch block');

@@ -132,7 +132,7 @@ test('two offers with different URLs/report numbers/dates/IDs resolve to a byte-
       CAPTURE_DIR: captureDir,
     };
 
-    execFileSync(getBash(), [join(batchDir, 'batch-runner.sh'), '--parallel', '1', '--max-retries', '0', '--rate-limit-sleep', '0'], {
+    execFileSync(getBash(), [join(batchDir, 'batch-runner.sh'), '--parallel', '1', '--max-retries', '0', '--rate-limit-sleep', '0', '--no-liveness-gate'], {
       cwd: dir,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],

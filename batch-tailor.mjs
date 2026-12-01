@@ -9,16 +9,16 @@ import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveCliLaunch } from './lib/agent-launch.mjs';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
+// batch state and reports/ are USER layer: resolve at the DATA root (== code root
+// when CAREER_OPS_DATA_DIR is unset). System files (modes/*) stay at __dirname.
+const DATA_ROOT = getCareerOpsRoot();
 // CAREER_OPS_BATCH_STATE overrides the batch-state.tsv path — the same override
 // merge-tracker.mjs already honours, so tests can drive this script against a
 // sandbox instead of the developer's real batch run.
 const batchStateFile = process.env.CAREER_OPS_BATCH_STATE
   ? resolve(process.env.CAREER_OPS_BATCH_STATE)
-  : join(__dirname, 'batch', 'batch-state.tsv');
-// reports/ is User Layer (DATA_CONTRACT.md), so it follows the data root —
-// CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / .career-ops-data — not the code
-// checkout. batch/ and modes/ are System Layer and stay on __dirname.
-const reportsDir = join(getCareerOpsRoot(), 'reports');
+  : join(DATA_ROOT, 'batch', 'batch-state.tsv');
+const reportsDir = join(DATA_ROOT, 'reports');
 
 const USAGE = `career-ops batch tailor — bulk generate tailored CVs for high-scoring batch jobs
 

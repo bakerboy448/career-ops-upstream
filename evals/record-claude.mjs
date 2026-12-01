@@ -103,6 +103,12 @@ export const SUMMARY_SCHEMA = {
   via: 'string|null',
   company_confidential: 'boolean',
   advertised_comp: 'string|null',
+  comp_min: 'number|null',
+  comp_max: 'number|null',
+  comp_currency: 'string|null',
+  comp_period: ['year', 'hour', null],
+  comp_type: ['base', 'total', 'ote', null],
+  comp_source: ['jd_stated', 'none'],
   reports_to: 'string|null',
   posting_location: 'string|null',
   requirement_importance: 'list',
@@ -291,6 +297,7 @@ function checkShape(obj, schema, prefix) {
     const v = obj[key];
     const ok = Array.isArray(type) ? type.includes(v)
       : type === 'number' ? typeof v === 'number' && Number.isFinite(v)
+        : type === 'number|null' ? v === null || (typeof v === 'number' && Number.isFinite(v))
         : type === 'list' ? Array.isArray(v)
           : type === 'map' ? isMap(v)
             : type === 'boolean' ? typeof v === 'boolean'

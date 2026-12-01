@@ -7,12 +7,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { estimateCost, formatK } from '../utils/token-tracker.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
+import { getCareerOpsRoot } from '../path-resolver.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
-const STATE_FILE = path.join(ROOT, 'batch', 'batch-state.tsv');
-const LOGS_DIR = path.join(ROOT, 'batch', 'logs');
-const REPORTS_DIR = path.join(ROOT, 'reports');
+// User-layer batch state/logs/reports live under the DATA root (per-user mount),
+// not the code root. Resolves to the code root when CAREER_OPS_DATA_DIR is unset,
+// so single-user/dev behavior is unchanged.
+const DATA_ROOT = getCareerOpsRoot();
+const STATE_FILE = path.join(DATA_ROOT, 'batch', 'batch-state.tsv');
+const LOGS_DIR = path.join(DATA_ROOT, 'batch', 'logs');
+const REPORTS_DIR = path.join(DATA_ROOT, 'reports');
 
 export function parseTokenVal(str) {
   if (!str) return 0;
@@ -192,7 +195,14 @@ function main() {
     }
 
     const padTotal = 'total:'.padEnd(15);
-    if (model !== null) {
+    // claude workers carry the CLI's own cost (claude-json-log.mjs); prefer it
+    // over the rate-table estimate, which has no entry for current Claude models.
+    const cliCostMatch = logContent.match(/\(cli-cost:\s*\$([\d.]+)\)/);
+    if (cliCostMatch) {
+      const workerCost = parseFloat(cliCostMatch[1]) || 0;
+      grandCost += workerCost;
+      console.log(`  ${padTotal}${formatK(workerTotalTokens)} tokens ($${workerCost.toFixed(4)})`);
+    } else if (model !== null) {
       const workerUsage = Object.values(steps).reduce((acc, s) => {
         if (!s.isZero) {
           acc.prompt_tokens += s.prompt;

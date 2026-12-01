@@ -76,6 +76,16 @@ for (const mode of ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'marker']) {
   });
 }
 
+test('batch state under the data root is preferred over the code root', t => {
+  const f = fixture(t);
+  if (!f) return;
+  write(f.state, 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n');
+  write(join(f.data, 'batch', 'batch-state.tsv'), STATE);
+  const r = f.run('--dry-run');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /1 processed entry moved/);
+});
+
 for (const stateRoot of ['code', 'data']) {
   test(`an explicit state file is allowed inside the ${stateRoot} root`, t => {
     const f = fixture(t);
