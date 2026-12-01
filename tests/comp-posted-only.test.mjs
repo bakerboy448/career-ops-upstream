@@ -46,10 +46,9 @@ test('no pay field, record or column carries a confidence value', () => {
   for (const c of SALARY_COLUMNS) assert.doesNotMatch(c, /confidence/i, `tracker column ${c}`);
 });
 
-test('scan-history keeps the retired slot so positional rows still line up', () => {
+test('scan-history has no pay confidence column', () => {
   assert.equal(SCAN_HISTORY_COLUMNS.includes('pay_confidence'), false);
-  assert.equal(SCAN_HISTORY_COLUMNS[27], 'retired_28');
-  assert.equal(SCAN_HISTORY_COLUMNS[28], 'pay_raw');
+  assert.equal(SCAN_HISTORY_COLUMNS.some((c) => /confidence|retired/.test(c)), false);
   assert.equal(SCAN_HISTORY_COLUMNS.length, 31);
 });
 
@@ -108,14 +107,14 @@ test('migrate-records restores posted provider pay and writes no derived value i
   const header = SCAN_HISTORY_COLUMNS.join('\t');
   const raw = [header,
     row({ url: 'https://x.example/1', title: 'Teller', company: 'Acme', status: 'added', salary_min: '22', salary_max: '33', salary_currency: 'USD' }),
-    row({ url: 'https://x.example/2', title: 'Teller', company: 'Acme', status: 'added', salary_min: '45760', salary_max: '68640', salary_currency: 'USD', pay_mid: '57200', period_original: 'hour', pay_source: 'employer careers API', retired_28: 'parsed with assumptions', pay_raw: '22-33 USD' }),
+    row({ url: 'https://x.example/2', title: 'Teller', company: 'Acme', status: 'added', salary_min: '45760', salary_max: '68640', salary_currency: 'USD', pay_mid: '57200', period_original: 'hour', pay_source: 'employer careers API', pay_raw: '22-33 USD' }),
   ].join('\n') + '\n';
   const out = migrateScanHistoryText(raw).text.split('\n');
   const get = (line) => Object.fromEntries(SCAN_HISTORY_COLUMNS.map((c, i) => [c, line.split('\t')[i]]));
   const r1 = get(out[1]);
-  assert.deepEqual([r1.salary_min, r1.salary_max, r1.period_original, r1.retired_28], ['22', '33', '', '']);
+  assert.deepEqual([r1.salary_min, r1.salary_max, r1.period_original], ['22', '33', '']);
   const r2 = get(out[2]);
-  assert.deepEqual([r2.salary_min, r2.salary_max, r2.period_original, r2.pay_mid, r2.retired_28], ['22', '33', '', '27.5', 'parsed with assumptions']);
+  assert.deepEqual([r2.salary_min, r2.salary_max, r2.period_original, r2.pay_mid], ['22', '33', '', '27.5']);
   const jd = migrateJdText('---\nurl: "https://x.example/1"\ncompany: "Acme"\ntitle: "Teller"\nlocation: ""\nseniority: ""\nsalary_min: "22"\nsalary_max: "33"\nsalary_currency: "USD"\nsource: "x"\n---\n\nbody\n').text;
   assert.match(jd, /salary_min: "22"/);
   assert.doesNotMatch(jd, /pay_confidence|period_original: "hour"/);

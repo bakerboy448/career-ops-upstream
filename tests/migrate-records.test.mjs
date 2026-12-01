@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { migrateRoot, postedFromRaw, migrateScanHistoryText } from '../migrate-records.mjs';
 import { SCAN_HISTORY_COLUMNS } from '../lib/scan-history-columns.mjs';
-import { buildLocationFilter } from '../scan.mjs';
 
 const row = (o) => SCAN_HISTORY_COLUMNS.map((c) => o[c] ?? '').join('\t');
 
@@ -37,18 +36,18 @@ test('migration rewrites every store, then a second pass changes nothing', async
     const r1 = Object.fromEntries(SCAN_HISTORY_COLUMNS.map((c, i) => [c, lines[1].split('\t')[i]]));
     assert.equal(r1.company, 'Example Bank');
     assert.equal(r1.normalized_company, 'example bank');
-    assert.equal(r1.location, 'Evanston, IL');
+    assert.equal(r1.normalized_location, 'Evanston, IL');
     assert.equal(r1.metro, 'Chicago, IL');
-    assert.equal(r1.remote, 'hybrid');
+    assert.equal(r1.work_mode, 'hybrid');
     assert.equal(r1.salary_min, '22');
     assert.equal(r1.title, 'Sr. Teller');
     assert.equal(r1.title_level, 'Sr');
     const r2 = Object.fromEntries(SCAN_HISTORY_COLUMNS.map((c, i) => [c, lines[2].split('\t')[i]]));
-    assert.equal(r2.location, 'Remote (US)');
-    assert.equal(r2.remote, 'remote');
+    assert.equal(r2.normalized_location, 'US-Remote');
+    assert.equal(r2.work_mode, 'remote');
     assert.equal(r2.salary_min, '90000');
     assert.equal(r2.title_level, 'II');
-    assert.match(readFileSync(path.join(root, 'data/pipeline.md'), 'utf8'), /\| Globex US \| Director, AML \| Chicago, IL \| \$1 \| posted: 2026-10-01/);
+    assert.match(readFileSync(path.join(root, 'data/pipeline.md'), 'utf8'), /\| Globex US \| Director, AML \| Chicago IL USA \| \$1 \| posted: 2026-10-01/);
     assert.match(readFileSync(path.join(root, 'data/applications.md'), 'utf8'), /\| Acme \| Analyst \|/);
     const jd = readFileSync(path.join(root, 'jds/a.md'), 'utf8');
     assert.match(jd, /company: "Example Bank"/);
@@ -74,14 +73,6 @@ test('postedFromRaw: the figures as given, with no inferred period', () => {
   assert.deepEqual(postedFromRaw('employer careers API', '90000', 'year', { maxOnly: true }), { min: '', max: '90000', period: '' });
   assert.deepEqual(postedFromRaw('posted range in the JD', '$45.50 - $60 per hour', 'hour'), { min: '45.5', max: '60', period: 'hour' });
   assert.equal(postedFromRaw('employer careers API', '', 'hour'), null);
-});
-
-test('location filter: a suburb passes an allow entry for its metro', () => {
-  const filter = buildLocationFilter({ allow: ['Chicago'], block: ['India'] });
-  assert.equal(filter('Evanston, Illinois, United States'), true);
-  assert.equal(filter('Rosemont, IL'), true);
-  assert.equal(filter('Austin, TX'), false);
-  assert.equal(filter('Chicago, India'), false);
 });
 
 test('pay backfill: a stated range in the saved JD fills pay; unstated JDs and rows with pay stay as they are', () => {

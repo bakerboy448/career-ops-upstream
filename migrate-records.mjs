@@ -121,8 +121,8 @@ export function migrateScanHistoryText(raw, tally = new Tally(), readJd = null) 
     const company = canonicalCompany(get('company'));
     tally.see('location', locRaw, norm.location);
     tally.see('company', get('company'), company);
-    set('location', norm.location);
-    if (!get('remote')) set('remote', deriveWorkMode({ location: locRaw, title }) || norm.workMode);
+    set('normalized_location', norm.location);
+    if (!get('work_mode')) set('work_mode', deriveWorkMode({ location: locRaw, title }) || norm.workMode);
     set('metro', norm.metro);
     set('company', company);
     set('normalized_company', normalizeCompanyName(company));

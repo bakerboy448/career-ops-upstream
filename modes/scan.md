@@ -327,9 +327,21 @@ If a non-publicly accessible URL is found:
 | 16 | `closes_at` | `2026-03-31` | Calendar day the posting closes, when the source already carried one. Empty when it did not. |
 | 17 | `employment_type` | `contract` | `full_time`, `part_time`, `contract`, `temporary` or `internship`, when the provider reads the type from a dedicated field (`Job.employmentType`); empty otherwise. Read by nothing in the scan: `employment_type_filter` judges the live posting |
 | 18 | `normalized_location` | `Austin, TX` | Canonical form of col 7 (`normalizeLocation`): "City, ST" in the US, "City, Country" elsewhere, "Remote (US)", "Multiple Locations"; several places join with "; ". A place it cannot read with certainty keeps its spelling. Col 7 stays faithful to what the provider returned |
-| 19 | `work_mode` | `hybrid` | `remote`, `hybrid` or `onsite` when the location text says so; empty otherwise |
+| 19 | `work_mode` | `hybrid` | `remote`, `hybrid` or `onsite`: the provider's workplace type, the location and title, or an explicit arrangement phrase in the description; empty when nothing says |
 | 20 | `metro` | `Austin, TX` | Metro area of each US place in col 18 (Census principal cities), "; "-joined; empty when none is known |
-| 21 | `jd_file` | `jds/2026-02-10_acme_pm-ai_3f9a….md` | Data-root-relative path of the posting text `scan.mjs --save-jd` saved, or found already captured, for the URL; empty otherwise |
+| 21 | `jd_file` | `jds/2026-02-10_acme_pm-ai_3f9a….md` | Data-root-relative path of the posting text `scan.mjs --save-jd` saved, or found already captured, for the URL; empty otherwise (the batch run saves the rest) |
+| 22 | `salary_min` | `120000` | Pay floor the provider gave (`Job.salary.min`), stored as given and never multiplied; empty when it gave none |
+| 23 | `salary_max` | `160000` | Pay ceiling the provider gave (`Job.salary.max`), stored as given; empty when it gave none |
+| 24 | `salary_currency` | `USD` | Currency of cols 22-23, upper-cased; empty when unstated |
+| 25 | `seniority` | `senior` | Title tier from `classifyTier`: `intern`, `entry`, `mid` or `senior`. `mid` is also the answer for a title with no level word |
+| 26 | `title_level` | `Sr` | Level word of the title (`deriveTitleLevel`, `lib/title-level.mjs`): `C-Level`, `EVP`, `SVP`, `VP`, `AVP`, `Head`, `Senior Director`, `Director`, `Principal`, `Staff`, `Senior Manager`, `Manager`, `Lead`, `Sr`, `III`, `II`, `I`, `Jr` or `Intern`; empty when the title names none. The title in col 4 is unchanged |
+| 27 | `pay_mid` | `140000` | Midpoint of cols 22-23 when both are present; empty for a one-sided range |
+| 28 | `period_original` | `year` | `hour`, `day`, `week`, `month` or `year`, as the posting states it; empty when the source states no period (a careers-API figure). Cols 22-23 keep the figures in this period, as given |
+| 29 | `pay_type` | `base` | `base`, `base+bonus`, `total comp` or `OTE`; empty when the source does not say |
+| 30 | `pay_source` | `employer careers API` | Where the figure came from: `employer careers API` for a provider field; the report pipeline writes `posted range in the JD`, `pay-transparency disclosure on the posting` or `user note` in its own stores; pay is never estimated |
+| 31 | `pay_raw` | `22-33 USD` | The figures exactly as the source gave them |
+
+Text captures: every added offer whose provider ships a description is saved to `jds/{date}_{company}_{role}_{sha256(url)[0:16]}.md` (a YAML header with the fields above, then the JD text), and `batch-runner.sh` saves the JD file it fetched for the worker the same way (`jd-store.mjs`). `node migrate-scan-history.mjs [--apply] [--backfill]` brings an older file's header onto this layout.
 
 Columns are append-only: readers index by position, so new columns arrive at the end and older files keep their shorter rows. Never renumber or reorder. The header is written only when the file is created, so an existing file may still carry a shorter header than the rows being appended to it — that is expected, not corruption.
 
@@ -346,9 +358,9 @@ The scanner writes the other statuses in that list itself: `skipped_invalid_url`
 `skipped_dup` lasts as long as whatever made the URL seen. Without `scan_history.recheck_after_days` it counts as seen for good. With that window set, the row follows the URL's other rows here, such as an `added` or `skipped_expired` row or a cooldown: while any of them still pins the URL it stays seen, and once none does, the URL is eligible again however recent its `skipped_dup` rows are, so a repeat sighting never restarts the clock. A `skipped_dup` row with none of those rows here, which is what the agent workflow leaves when the original lives in the tracker or pipeline, ages out by its own `first_seen`. That ends only the row's own pin: a tracker or pipeline entry for the URL keeps it seen as before.
 
 ```tsv
-url	first_seen	portal	title	company	status	location	fingerprint	posted_at	trust_score	trust_flags	normalized_company	requisition_id	language	listing_key	closes_at	employment_type	normalized_location	work_mode	metro	jd_file
-https://...	2026-02-10	Ashby — AI PM	PM AI	Acme	added	Remote	a3f1c8d2e4b70592	2026-02-08			acme			listing_v1_…		full_time	Remote	remote		
-https://...	2026-02-11	ExampleCo	QA Engineer	ExampleCo	added	Hamburg, Germany		2026-02-11			exampleco	REF1234X	de	listing_v1_example	2026-03-31		Hamburg, Germany			
+url	first_seen	portal	title	company	status	location	fingerprint	posted_at	trust_score	trust_flags	normalized_company	requisition_id	language	listing_key	closes_at	employment_type	normalized_location	work_mode	metro	jd_file	salary_min	salary_max	salary_currency	seniority	title_level	pay_mid	period_original	pay_type	pay_source	pay_raw
+https://...	2026-02-10	Ashby — AI PM	PM AI	Acme	added	Remote	a3f1c8d2e4b70592	2026-02-08			acme			listing_v1_…		full_time	Remote	remote												
+https://...	2026-02-11	ExampleCo	QA Engineer	ExampleCo	added	Hamburg, Germany		2026-02-11			exampleco	REF1234X	de	listing_v1_example	2026-03-31		Hamburg, Germany													
 ```
 
 The first row comes from a provider that reports no requisition id or language, so its `requisition_id` and `language` cells are empty while `listing_key` still carries the key from its resolved ATS identity. The second comes from one that reports all three, and a close day. The first row leaves `closes_at` empty and carries an employment type; the second comes from a source with no such field, so that cell is empty.

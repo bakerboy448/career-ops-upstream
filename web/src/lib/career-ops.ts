@@ -25,6 +25,7 @@ import type { Seniority } from "@/lib/inbox";
 import { isReservedReportFile } from "@/lib/report-files.mjs";
 import { firstMarkdownLinkTarget, postingHref, resolvePostingUrl, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
 import { COMMUTE_FILE, parseCommuteTsv, type CommuteIndex } from "@/lib/pipeline-commute.mjs";
+import { findStoredJd } from "@/lib/stored-jd.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 // Pure parser, no I/O — shared with the apply flow's CV resolver so the two
 // don't drift into two different definitions of "which report does this
@@ -795,6 +796,26 @@ export function isRegularContainedFile(p: string, root: string): boolean {
   }
 }
 
+/** The saved JD for a report/tracker number or posting URL. The file must
+ *  be a regular file that resolves inside jds/. */
+export function findStoredJdFor(source: string, options: { kind?: "pdf"; entries?: string[] } = {}): { filename: string; kind: "md" | "pdf"; path: string } | null {
+  if (/\s/.test(source)) return null;
+  let url = source;
+  if (/^\d+$/.test(source)) {
+    const report = readReport(source);
+    const fromReport = report?.content.match(/^\*\*URL:\*\*\s*(\S+)/m)?.[1] ?? null;
+    url = fromReport || findPostingUrl(source) || "";
+  }
+  const jdsDir = path.join(careerOpsRoot(), "jds");
+  const hit = findStoredJd(jdsDir, url, {
+    ...options,
+    accept: (filename) => isRegularContainedFile(path.join(jdsDir, filename), jdsDir),
+  });
+  if (!hit) return null;
+  const p = path.join(jdsDir, hit.filename);
+  return isRegularContainedFile(p, jdsDir) ? { ...hit, path: p } : null;
+}
+
 export function readReport(n: string): ReportData | null {
   return readReportFile(findReportFile(n));
 }
@@ -818,6 +839,24 @@ export function findApplication(n: string): Application | null {
   if (!/^\d+$/.test(n)) return null;
   const target = Number(n);
   return readApplications().find((a) => parseInt(a.n, 10) === target) ?? null;
+}
+
+/**
+ * Look up a role's original posting URL by application number from
+ * data/pipeline.md's Processed section (`- [x] #NNN | <url> | ...`). Report
+ * .md files never carry a URL header field (tolerant-parse-by-design per
+ * parseReport), so this is the only source for the report page's "posting"
+ * link and the Apply button's URL gate.
+ */
+export function findPostingUrl(n: string): string | null {
+  const md = read("data/pipeline.md");
+  if (!md) return null;
+  const re = new RegExp(`^\\s*-\\s*\\[[xX ]\\]\\s*#0*${n}\\s*\\|\\s*(\\S+)`);
+  for (const line of md.split("\n")) {
+    const m = line.match(re);
+    if (m && /^https?:\/\//i.test(m[1])) return m[1];
+  }
+  return null;
 }
 
 /** The CANONICAL user-customization file the CLI/TUI reads. Durable facts the
