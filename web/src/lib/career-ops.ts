@@ -25,7 +25,7 @@ import type { Seniority } from "@/lib/inbox";
 import { isReservedReportFile } from "@/lib/report-files.mjs";
 import { firstMarkdownLinkTarget, postingHref, resolvePostingUrl, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
 import { COMMUTE_FILE, parseCommuteTsv, type CommuteIndex } from "@/lib/pipeline-commute.mjs";
-import { findStoredJd } from "@/lib/stored-jd.mjs";
+import { findStoredJd, readStoredJdEntries } from "@/lib/stored-jd.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 // Pure parser, no I/O — shared with the apply flow's CV resolver so the two
 // don't drift into two different definitions of "which report does this
@@ -118,7 +118,7 @@ function read(rel: string): string | null {
 }
 
 export type InboxFit = { score: number; reason: string };
-export type InboxJob = { url: string; company: string; role: string; location?: string; compensation?: string; done: boolean; postedAt?: string; rankStamp?: string; fit?: InboxFit | null };
+export type InboxJob = { savedPostingHref?: string | null; url: string; company: string; role: string; location?: string; compensation?: string; done: boolean; postedAt?: string; rankStamp?: string; fit?: InboxFit | null };
 
 /** Parse data/pipeline.md. The row grammar and its labeled-segment handling
  *  live in pipeline-table.mjs — see there for the column rules (#1015, #1017). */
@@ -128,9 +128,11 @@ export function readInbox(applications: Pick<Application, "url">[] = readApplica
   // unreadable inbox does not show up as an empty one (web/AGENTS.md).
   const jobs = cachedFileValue(file, "inbox", (text) => parseInbox(text));
   if (!jobs) return [];
+  const entries = readStoredJdEntries(path.join(careerOpsRoot(), "jds"));
   // Copy each cached row before reconcile. reconcileInbox passes unmatched
   // jobs through as-is, so a caller editing one would edit the cache.
-  return reconcileInbox(jobs.map((job) => ({ ...job })), applications);
+  return reconcileInbox(jobs.map((job) => ({ ...job })), applications)
+    .map((job) => ({ ...job, savedPostingHref: savedPostingHref(job.url, entries) }));
 }
 
 /**
@@ -353,6 +355,7 @@ export async function readInboxAges(urls: string[], today: string): Promise<Reco
 }
 
 export type Application = {
+  savedPostingHref?: string | null;
   n: string;
   /** Day the role was evaluated and entered in the tracker. */
   date: string;
@@ -409,7 +412,8 @@ export function readApplications(): Application[] {
   // a caller that pushes, splices or edits a field cannot poison the next read,
   // and each request gets its own list identity for React. Row fields are
   // strings, so a shallow copy is enough.
-  return rows ? rows.map((row) => ({ ...row })) : [];
+  const entries = readStoredJdEntries(path.join(root, "jds"));
+  return rows ? rows.map((row) => ({ ...row, savedPostingHref: savedPostingHref(row.url, entries) })) : [];
 }
 
 export type TrackerShape = "missing" | "empty" | "malformed" | "rows";
@@ -814,6 +818,12 @@ export function findStoredJdFor(source: string, options: { kind?: "pdf"; entries
   if (!hit) return null;
   const p = path.join(jdsDir, hit.filename);
   return isRegularContainedFile(p, jdsDir) ? { ...hit, path: p } : null;
+}
+
+export function savedPostingHref(value: string, entries?: string[]): string | null {
+  const url = postingHref(value);
+  return url && findStoredJdFor(url, { kind: "pdf", entries })
+    ? `/api/jd/by-url?${new URLSearchParams({ url, kind: "pdf" })}` : null;
 }
 
 export function readReport(n: string): ReportData | null {
