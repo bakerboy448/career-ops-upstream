@@ -82,13 +82,13 @@ export function BetaBanner() {
 
   return (
     <>
-      <aside aria-label="Pre-release build" className="fixed bottom-3 left-3 z-[70] flex items-center gap-2 rounded-full border border-brand/30 bg-surface/90 px-3 py-1.5 text-xs shadow-lg backdrop-blur-md md:w-[13.5rem] md:min-w-0 md:max-w-[13.5rem] md:flex-wrap">
-        <span className="flex items-center gap-1.5 font-medium text-brand-text">
+      <aside aria-label="Pre-release build" className="fixed bottom-3 left-3 z-[70] flex items-center gap-2 rounded-full border border-brand/30 bg-surface/90 px-3 py-1.5 text-xs shadow-lg backdrop-blur-md max-sm:p-0.5 md:w-[13.5rem] md:min-w-0 md:max-w-[13.5rem] md:flex-wrap">
+        <span className="flex items-center gap-1.5 font-medium text-brand-text max-sm:sr-only">
           <span className="size-1.5 animate-pulse rounded-full bg-brand" /> {meta.version} · {meta.channel}
         </span>
         {meta.sha && <span className="hidden font-mono text-faint sm:inline">{meta.sha}</span>}
-        <button onClick={openReport} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 max-sm:min-h-[44px]">
-          <Bug className="size-3" /> Report a bug
+        <button onClick={openReport} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 max-sm:ml-0 max-sm:min-h-[44px] max-sm:min-w-[44px]">
+          <Bug className="size-3 max-sm:size-4" /> <span className="max-sm:sr-only">Report a bug</span>
         </button>
       </aside>
 

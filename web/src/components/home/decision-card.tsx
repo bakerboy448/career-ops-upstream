@@ -102,7 +102,11 @@ export function DecisionCard({ app, reason, age, onDecided }: { app: Application
       )}
       {reason && (
         <div data-testid="card-reason" className="space-y-0.5 text-xs leading-snug">
-          {reason.decision && <p className={cn("font-medium", DECISION_TONE[reason.decision] ?? "text-muted")}>{reason.decision}</p>}
+          {reason.decision && (
+            <p className="text-muted">
+              Report&apos;s call: <span className={cn("font-medium", DECISION_TONE[reason.decision] ?? "text-muted")}>{reason.decision}</span>
+            </p>
+          )}
           {reason.plus && <p className="line-clamp-1 text-muted"><span className="text-emerald-800 dark:text-emerald-400">+</span> {reason.plus}</p>}
           {reason.minus && <p className="line-clamp-1 text-muted"><span className="text-red-700 dark:text-red-400">−</span> {reason.minus}</p>}
         </div>
