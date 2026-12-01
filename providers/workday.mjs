@@ -11,7 +11,9 @@
 // "Posted 5 Days Ago", "Posted 30+ Days Ago"); postedAt is derived from it
 // and omitted for the unbounded "30+ Days Ago" form.
 
-import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchResponseViaCurl } from './_curl-fetch.mjs';
+import { WORD_PREFIX, STEM_PREFIX, AND_SEPARATOR } from '../title-keywords.mjs';
 
 // Why one paginated pass (the unfaceted root crawl, or one facet-split slice)
 // stopped. COMPLETE covers both "ran out of pages" and "hit the offset
@@ -55,7 +57,160 @@ const MAX_PAGES_CAP = 1500;
 // silently truncates an entire tenant (e.g. a 3,383-posting tenant reduced to
 // 20 jobs on page 2). Non-transient errors (4xx other than 429) are not
 // retried — retrying a malformed request just wastes the budget.
-const RETRY_POLICY = { retries: 3 };
+//
+// A 429 gets its own, slower ladder (`rateLimit`): the WAF answers in bursts
+// that outlast the 5xx ladder's ~3.5 s, so a tenant was truncated after four
+// quick 429s (2026-10-15: 300+ truncations in one scheduled run). Six retries
+// from 2 s doubling to a 30 s cap, Retry-After honoured up to 60 s.
+const RETRY_POLICY = { retries: 3, rateLimit: { retries: 6, baseDelayMs: 2_000, maxDelayMs: 30_000 } };
+
+function envLimit(name, fallback) {
+  const n = Number.parseInt(process.env[name] ?? '', 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+// Concurrency across the whole process, not just within one tenant's loop.
+// scan.mjs runs up to 10 boards at once; without this, several entries for the
+// same tenant (and many tenants behind the same WAF) hit it in parallel. One
+// request per tenant at a time, four Workday requests overall. A request holds
+// its slot through its own retry backoff, so a tenant answering 429 is left
+// alone until it recovers. Tune with CAREER_OPS_WORKDAY_TENANT_CONCURRENCY and
+// CAREER_OPS_WORKDAY_CONCURRENCY.
+export const WORKDAY_TENANT_CONCURRENCY = envLimit('CAREER_OPS_WORKDAY_TENANT_CONCURRENCY', 1);
+export const WORKDAY_CONCURRENCY = envLimit('CAREER_OPS_WORKDAY_CONCURRENCY', 4);
+const workdayLimiter = createKeyedLimiter({ perKey: WORKDAY_TENANT_CONCURRENCY, total: WORKDAY_CONCURRENCY });
+
+/** The tenant a CXS URL belongs to (its host), the key concurrency is limited on. */
+export function workdayTenantKey(url) {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return String(url);
+  }
+}
+
+// Total backoff time one tenant may spend per run (default 10 min). Once spent,
+// the tenant is skipped for the rest of the run, so a WAF that keeps answering
+// 429 cannot stretch a scan past its unit timeout.
+// CAREER_OPS_WORKDAY_RETRY_BUDGET_MS overrides it.
+export const WORKDAY_TENANT_RETRY_BUDGET_MS = envLimit('CAREER_OPS_WORKDAY_RETRY_BUDGET_MS', 600_000);
+const tenantRetryState = new Map();
+
+// Circuit breaker. Once consecutive 429s (each one a request that spent its full
+// 429 ladder or its tenant retry budget) have come from WORKDAY_BREAKER_HOSTS
+// distinct tenant hosts with no success in between, every later Workday request
+// in this run fails at once. Three is the number of parent proxies Workday
+// traffic is spread across, so three different hosts refusing means the limit is
+// not one tenant's. CAREER_OPS_WORKDAY_BREAKER_HOSTS overrides it.
+export const WORKDAY_BREAKER_HOSTS = envLimit('CAREER_OPS_WORKDAY_BREAKER_HOSTS', 3);
+const breaker = { hosts: new Set(), open: false };
+const loggedRateLimitHosts = new Set();
+const RATE_LIMIT_BODY_LOG_BYTES = 200;
+
+/** True once the breaker has stopped Workday requests for this run. */
+export function workdayBreakerOpen() {
+  return breaker.open;
+}
+
+/** Clear per-tenant retry budgets and breaker state. Exported for the test suite. */
+export function resetWorkdayRetryBudgets() {
+  tenantRetryState.clear();
+  breaker.hosts.clear();
+  breaker.open = false;
+  loggedRateLimitHosts.clear();
+}
+
+function noteRateLimited(key, err) {
+  if (!loggedRateLimitHosts.has(key)) {
+    loggedRateLimitHosts.add(key);
+    const body = String(err?.body ?? '').slice(0, RATE_LIMIT_BODY_LOG_BYTES).replace(/\s+/g, ' ');
+    console.error(`⚠️  workday: ${key} answered 429, Retry-After ${err?.retryAfter ?? 'absent'}, body[0..${RATE_LIMIT_BODY_LOG_BYTES}]: ${body}`);
+  }
+  breaker.hosts.add(key);
+  if (!breaker.open && breaker.hosts.size >= WORKDAY_BREAKER_HOSTS) {
+    breaker.open = true;
+    console.error(`⚠️  workday: circuit breaker open: HTTP 429 from ${breaker.hosts.size} different tenant hosts in a row (${[...breaker.hosts].join(', ')}); no further Workday requests this run`);
+  }
+}
+
+function breakerError() {
+  const err = new Error('workday circuit breaker open: repeated HTTP 429 across tenant hosts');
+  err.status = 429;
+  err.attempts = 0;
+  err.workdayBreakerOpen = true;
+  return err;
+}
+
+// Switch for the curl transport: Workday's Cloudflare front answers Node's TLS
+// client with a managed challenge (HTTP 429, cf-mitigated: challenge) while stock
+// curl through the same egress proxy is served. Off unless the deployment sets
+// CAREER_OPS_WORKDAY_CURL=1. Needs the trusted egress proxy; without one the
+// Node transport is used.
+export function workdayCurlEnabled(env = process.env) {
+  return env.CAREER_OPS_WORKDAY_CURL === '1';
+}
+
+// Curl sends its own default User-Agent; only the JSON content headers pass, so
+// the browser-like UA and language headers are never attached to a curl request.
+const CURL_HEADER_ALLOWLIST = new Set(['content-type', 'accept']);
+
+function transportOpts(opts) {
+  if (!workdayCurlEnabled()) return opts;
+  const headers = Object.fromEntries(
+    Object.entries(opts?.headers ?? {}).filter(([name]) => CURL_HEADER_ALLOWLIST.has(name.toLowerCase())),
+  );
+  return { ...opts, headers, viaCurl: true };
+}
+
+/**
+ * fetch() for a single Workday CXS request made outside the scanner (liveness
+ * check, JD read). Same switch and header rule as the scan transport, so those
+ * paths are not challenged while the scan is served.
+ *
+ * @param {string} url
+ * @param {RequestInit & { timeoutMs?: number }} [init]
+ * @returns {Promise<Response>}
+ */
+export async function workdayFetch(url, init = {}) {
+  if (workdayCurlEnabled()) {
+    const viaCurl = await fetchResponseViaCurl(url, transportOpts(init));
+    if (viaCurl !== undefined) return viaCurl;
+  }
+  const { timeoutMs: _timeoutMs, ...fetchInit } = init;
+  return fetch(url, fetchInit);
+}
+
+function wdFetchJson(ctx, url, opts, policy = RETRY_POLICY) {
+  opts = transportOpts(opts);
+  const key = workdayTenantKey(url);
+  let state = tenantRetryState.get(key);
+  if (!state) {
+    state = { spentMs: 0, maxMs: WORKDAY_TENANT_RETRY_BUDGET_MS, skipped: false };
+    tenantRetryState.set(key, state);
+  }
+  return workdayLimiter.run(key, async () => {
+    if (breaker.open) throw breakerError();
+    if (state.skipped) {
+      const err = new Error(`tenant skipped for this run: retry budget of ${state.maxMs} ms spent`);
+      err.status = 429;
+      err.attempts = 0;
+      err.retryBudgetExhausted = true;
+      throw err;
+    }
+    try {
+      const out = await fetchJsonWithRetry(ctx, url, opts, { ...policy, retryBudget: state });
+      breaker.hosts.clear();
+      return out;
+    } catch (err) {
+      if (err?.status === 429 && !err.workdayBreakerOpen) noteRateLimited(key, err);
+      if (err?.retryBudgetExhausted && !state.skipped) {
+        state.skipped = true;
+        console.error(`⚠️  workday: ${key} skipped for the rest of this run: ${Math.round(state.spentMs / 1000)}s spent retrying HTTP 429/5xx (budget ${Math.round(state.maxMs / 1000)}s)`);
+      }
+      throw err;
+    }
+  });
+}
 
 // Delay between successive pages *within one tenant's own pagination loop*
 // (not between tenants — that's scan-ats-full.mjs's concurrency, a separate
@@ -100,6 +255,103 @@ const SPLIT_PAGE_BUDGET_FACTOR = 5;
 // margin only needs to clear that; 2 is double it as a plain safety factor,
 // not a second measurement.
 const EARLY_STOP_MARGIN_MS = 2 * 86_400_000;
+
+// Search-driven mode (operator directive 2026-08-30): rather than paginating
+// the WHOLE tenant and title-filtering locally, issue one CXS `searchText`
+// query per title_filter.positive term and paginate only that (small)
+// matching result set. Workday's CXS search runs server-side across the
+// whole tenant regardless of page depth, so this also FIXES a real miss:
+// blind pagination stops at max_pages, but a relevant role can sit well past
+// it. Verified live against Capital One (capitalone.wd12/Capital_One, a
+// 1,854-posting tenant): searchText=AML -> total 91, BSA -> 71, "anti-money
+// laundering" -> 20, "financial crimes" -> 2 — all reachable in a handful of
+// pages, including AML roles that sat beyond page 25 of blind pagination
+// (the old max_pages=25 default) and were never fetched at all.
+//
+// Same PAGE_SIZE as blind pagination — the endpoint doesn't distinguish
+// "search" from "browse" requests, only whether `searchText` is set.
+const SEARCH_PAGE_SIZE = PAGE_SIZE;
+// Per-term result cap, independent of `max_pages`/MAX_PAGES_CAP above (those
+// bound the blind-pagination path only). A term this productive is already
+// unusual — Capital One's widest hit (AML) is 91 — 500 gives headroom for a
+// much bigger tenant without letting one broad term (e.g. a single-word
+// "Compliance") balloon into hundreds of requests.
+const SEARCH_MAX_PAGES_PER_TERM = 25; // 25 * 20 = 500 results
+// Safety cap on how many distinct terms one board searches, independent of
+// how many positive keywords portals.yml actually lists — a pathological
+// title_filter (hundreds of entries) still can't turn one board into an
+// unbounded sweep. Generous relative to a realistic config (a well-tuned
+// title_filter.positive list runs 20-45 entries).
+const SEARCH_MAX_TERMS = 60;
+
+/**
+ * Derive Workday CXS `searchText` terms from a `title_filter.positive` list
+ * (or an equivalent list of raw, as-written keyword strings).
+ *
+ * Mirrors title-keywords.mjs's own reading of a positive entry so the terms
+ * searched for line up with what the title filter re-applies once results
+ * come back:
+ * - A `word:`/`stem:` prefix is stripped — CXS searchText has no concept of
+ *   boundary-anchoring, so the raw term is searched and the title filter
+ *   re-applies the boundary rule locally on the results.
+ * - An AND-group ("Fraud + Director") is kept as ONE space-joined phrase,
+ *   never split into its individual terms. Splitting would search the bare
+ *   "Director" (or "VP", or "Head") on its own — exactly the kind of broad,
+ *   low-precision query this mode exists to avoid; the joined phrase stays
+ *   close to what the config author actually meant.
+ *
+ * Deliberately pure (no I/O, no ctx) so it's cheap to unit test directly.
+ *
+ * @param {unknown} positive - `title_filter.positive` (or an override list).
+ * @returns {string[]} Deduped (case-insensitive), order-preserving, capped at SEARCH_MAX_TERMS.
+ */
+export function deriveSearchTerms(positive) {
+  const raw = Array.isArray(positive) ? positive : [];
+  const seen = new Set();
+  const terms = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    let term = entry.trim();
+    if (!term) continue;
+    if (term.startsWith(WORD_PREFIX)) term = term.slice(WORD_PREFIX.length).trim();
+    else if (term.startsWith(STEM_PREFIX)) term = term.slice(STEM_PREFIX.length).trim();
+    if (AND_SEPARATOR.test(term)) {
+      term = term.split(AND_SEPARATOR).map((t) => t.trim()).filter(Boolean).join(' ');
+    }
+    if (!term) continue;
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    terms.push(term);
+    if (terms.length >= SEARCH_MAX_TERMS) break;
+  }
+  return terms;
+}
+
+/**
+ * Which searchText terms (if any) apply to this entry.
+ *
+ * `entry.workday_search: false` is an explicit per-board opt-out back to
+ * blind pagination. `entry.workday_search_terms` lets a board pin its own
+ * term list, independent of the scan's global title_filter. Absent both, the
+ * terms come from `ctx.workdaySearchTerms` (portals.yml's top-level
+ * `workday_search_terms`) when set, else `ctx.titleFilterPositive` — scan.mjs's own
+ * `title_filter.positive`, threaded through ctx rather than the entry so
+ * this stays a scan-wide config, not something duplicated per company.
+ *
+ * Returns [] (→ blind pagination, byte-identical to before this feature)
+ * whenever no terms are derivable — a caller that never sets
+ * ctx.titleFilterPositive (scan-ats-full.mjs, verify-portals.mjs,
+ * discover-ats.mjs, every existing test) is completely unaffected.
+ */
+function resolveSearchTerms(entry, ctx) {
+  if (entry?.workday_search === false) return [];
+  if (Array.isArray(entry?.workday_search_terms)) return deriveSearchTerms(entry.workday_search_terms);
+  // portals.yml's top-level `workday_search_terms`: one shorter list for every
+  // Workday board, so the search volume is not tied to the full title_filter.
+  if (Array.isArray(ctx?.workdaySearchTerms)) return deriveSearchTerms(ctx.workdaySearchTerms);
+  return deriveSearchTerms(ctx?.titleFilterPositive);
+}
 
 /** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
 function resolveMaxPages(entry) {
@@ -819,6 +1071,38 @@ function listingIdentityOf(ep, externalPath) {
   return { listingIdentity: { ats_provider: 'workday', board_slug: ep.boardSlug, posting_id: postingId } };
 }
 
+// The CXS search endpoint rolls up any multi-location requisition into a bare
+// count string ("6 Locations", "2 locations") instead of naming the cities —
+// verified live on Associated Bank JR105836, which lists WI/MN/NE/IL cities
+// on its detail page but reports only "6 Locations" from search. A location
+// this shape can never match a city/state/country keyword in location_filter,
+// so a Chicago-eligible role with 5 other offices looks unmatchable. Exported
+// so scan.mjs / scan-ats-full.mjs can gate detail-page enrichment on it too.
+export function isLocationCountPlaceholder(location) {
+  return /^\s*\d+\s+locations?\s*$/i.test(String(location || ''));
+}
+
+// A count ("6 Locations") or "Multiple Locations" label names no place. A
+// posting still carrying one after the detail attempt has an undecided
+// location, not a rejected one.
+export function isUnresolvedMultiLocation(location) {
+  return isLocationCountPlaceholder(location) || /^\s*multiple\s+locations?\s*$/i.test(String(location || ''));
+}
+
+// The CXS detail endpoint lives at the same /wday/cxs/{tenant}/{site} base as
+// the search endpoint, with the job's own externalPath appended
+// (externalPath already starts with "/job/..."). Derived from the job's own
+// URL (jobBase + externalPath, see parseWorkdayResponse) rather than the
+// portal entry, so enrichLocation needs no `entry` argument — matching
+// icims.mjs's enrichDate(job, ctx) signature.
+const WORKDAY_JOB_URL_RE = /^(https:\/\/([\w-]+)\.wd[\w-]*\.myworkdayjobs\.com)\/([^/]+)(\/job\/[^?#]*)/;
+function workdayDetailUrlFromJobUrl(jobUrl) {
+  const m = String(jobUrl || '').match(WORKDAY_JOB_URL_RE);
+  if (!m) return null;
+  const [, origin, tenant, site, path] = m;
+  return `${origin}/wday/cxs/${tenant}/${site}${path}`;
+}
+
 export function parseWorkdayResponse(json, entry) {
   const ep = resolveEndpoint(entry);
   const jobBase = ep?.jobBase || '';
@@ -852,6 +1136,92 @@ export function parseWorkdayResponse(json, entry) {
   return jobs;
 }
 
+/**
+ * Search-driven fetch: paginate each term's CXS search results (not the
+ * whole tenant) and union/dedup the matches by URL.
+ *
+ * No early-stop-by-date here (unlike the blind path's pageIsPastWindow):
+ * each term is already bounded to SEARCH_MAX_PAGES_PER_TERM (500 results),
+ * so the optimization would save little, and CXS search result ordering
+ * (relevance vs. date) isn't a documented contract the way the plain listing's
+ * newest-first order is — assuming a sort order that isn't guaranteed risks
+ * silently dropping a real match instead of just fetching a few extra pages.
+ * scan.mjs's own postedDateFilter/postingAgeFilter still apply downstream
+ * regardless.
+ *
+ * A single term's request failure is logged and skipped — it does not abort
+ * the other terms, since a rate limit or transient error on one query
+ * shouldn't cost every other term's results too.
+ *
+ * @param {{api: string}} ep
+ * @param {{name?: string}} entry
+ * @param {{fetchJson: Function, sleep?: Function, maxPages?: number}} ctx
+ * @param {object} postOptsBase - Shared POST headers (method/headers/redirect).
+ * @param {string[]} terms
+ * @returns {Promise<Array>}
+ */
+async function fetchViaSearch(ep, entry, ctx, postOptsBase, terms) {
+  const byUrl = new Map();
+  let requestCount = 0;
+  let anyTermFailed = false;
+  // Same purpose as the blind path's ctxCap (verify-portals' liveness probe)
+  // — honored here too in case a future caller ever combines ctx.maxPages
+  // with ctx.titleFilterPositive. No real caller does today.
+  const requestBudget = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+
+  termLoop:
+  for (const term of terms) {
+    if (requestCount >= requestBudget || breaker.open) break;
+    const makeBody = (offset) => JSON.stringify({ limit: SEARCH_PAGE_SIZE, offset, searchText: term, appliedFacets: {} });
+
+    let first;
+    try {
+      if (requestCount > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      first = await wdFetchJson(ctx, ep.api, { ...postOptsBase, body: makeBody(0) }, RETRY_POLICY);
+      requestCount++;
+    } catch (err) {
+      const attempts = err.attempts ?? RETRY_POLICY.retries + 1;
+      console.error(`⚠️  workday: ${entry.name} search "${term}" failed after ${attempts} attempts: ${err.message}`);
+      anyTermFailed = true;
+      continue;
+    }
+    for (const j of parseWorkdayResponse(first, entry)) if (!byUrl.has(j.url)) byUrl.set(j.url, j);
+
+    const total = typeof first?.total === 'number' ? first.total : null;
+    const firstPostings = Array.isArray(first?.jobPostings) ? first.jobPostings : [];
+    const pagesToFetch = total !== null
+      ? Math.min(Math.ceil(total / SEARCH_PAGE_SIZE), SEARCH_MAX_PAGES_PER_TERM)
+      : (firstPostings.length >= SEARCH_PAGE_SIZE ? SEARCH_MAX_PAGES_PER_TERM : 1);
+
+    for (let page = 1; page < pagesToFetch; page++) {
+      if (requestCount >= requestBudget) break termLoop;
+      await sleep(INTER_PAGE_DELAY_MS, ctx);
+      let json;
+      try {
+        json = await wdFetchJson(ctx, ep.api, { ...postOptsBase, body: makeBody(page * SEARCH_PAGE_SIZE) }, RETRY_POLICY);
+        requestCount++;
+      } catch (err) {
+        const attempts = err.attempts ?? RETRY_POLICY.retries + 1;
+        console.error(`⚠️  workday: ${entry.name} search "${term}" truncated at page ${page + 1} of ${pagesToFetch} after ${attempts} attempts: ${err.message}`);
+        anyTermFailed = true;
+        break;
+      }
+      const postings = Array.isArray(json?.jobPostings) ? json.jobPostings : [];
+      for (const j of parseWorkdayResponse(json, entry)) if (!byUrl.has(j.url)) byUrl.set(j.url, j);
+      if (total === null && postings.length < SEARCH_PAGE_SIZE) break; // short page → last page reached
+    }
+  }
+
+  const jobs = Array.from(byUrl.values());
+  console.log(`workday: ${entry.name} search mode — ${terms.length} term(s), ${requestCount} request(s), ${jobs.length} unique role(s)`);
+  // Mirrors the blind path's workdayTruncated tag: a term that failed after
+  // exhausting retries may mean this board's results are incomplete, worth
+  // the same "retry sequentially later" treatment scan-ats-full.mjs gives
+  // blind-mode failures (though search mode has no caller wired to that yet).
+  if (anyTermFailed) jobs.workdayTruncated = true;
+  return jobs;
+}
+
 /** @type {Provider} */
 export default {
   id: 'workday',
@@ -874,8 +1244,8 @@ export default {
    * origin/referer clears it without needing per-tenant config (same fix
    * as providers/glints.mjs's firewall).
    *
-   * @param {{ name?: string, api?: string, careers_url?: string, max_pages?: number }} entry
-   * @param {{ fetchJson: (url: string, opts?: object) => Promise<any>, sinceMs?: number, maxPages?: number, syntheticEntries?: boolean }} ctx
+   * @param {{ name?: string, api?: string, careers_url?: string, max_pages?: number, workday_search?: boolean, workday_search_terms?: string[] }} entry
+   * @param {{ fetchJson: (url: string, opts?: object) => Promise<any>, sinceMs?: number, maxPages?: number, syntheticEntries?: boolean, titleFilterPositive?: string[] }} ctx
    * @returns {Promise<Array<{title: string, url: string, company: string, location: string, postedAt?: number}>>}
    */
   async fetch(entry, ctx) {
@@ -894,6 +1264,17 @@ export default {
         referer: `${ep.jobBase}/`,
       },
     };
+    // Search-driven mode (see fetchViaSearch above): when the caller supplies
+    // title_filter.positive terms (scan.mjs) or the board pins its own, skip
+    // blind full-tenant pagination entirely and search instead. Falls through
+    // to the unchanged blind path below when no terms are derivable — every
+    // caller that doesn't set ctx.titleFilterPositive or entry.workday_search_terms
+    // (scan-ats-full.mjs, verify-portals.mjs, discover-ats.mjs) is unaffected.
+    const searchTerms = resolveSearchTerms(entry, ctx);
+    if (searchTerms.length > 0) {
+      return fetchViaSearch(ep, entry, ctx, postOpts, searchTerms);
+    }
+
     const makeBody = (offset, appliedFacets) => JSON.stringify({ limit: PAGE_SIZE, offset, searchText: '', appliedFacets });
     const sinceMs = typeof ctx?.sinceMs === 'number' ? ctx.sinceMs : null;
     const maxPages = resolveMaxPages(entry);
@@ -938,7 +1319,7 @@ export default {
      */
     const runQuery = async (appliedFacets) => {
       pagesSpent++;
-      const first = await fetchJsonWithRetry(ctx, ep.api, { ...postOpts, body: makeBody(0, appliedFacets) }, RETRY_POLICY);
+      const first = await wdFetchJson(ctx, ep.api, { ...postOpts, body: makeBody(0, appliedFacets) }, RETRY_POLICY);
       const jobs = parseWorkdayResponse(first, entry);
 
       const total = typeof first?.total === 'number' ? first.total : null;
@@ -996,7 +1377,7 @@ export default {
           pagesSpent++;
           let json;
           try {
-            json = await fetchJsonWithRetry(ctx, ep.api, { ...postOpts, body: makeBody(page * PAGE_SIZE, appliedFacets) }, RETRY_POLICY);
+            json = await wdFetchJson(ctx, ep.api, { ...postOpts, body: makeBody(page * PAGE_SIZE, appliedFacets) }, RETRY_POLICY);
           } catch (err) {
             const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
             // err.attempts (set by fetchJsonWithRetry) is the actual request count —
@@ -1247,24 +1628,31 @@ export default {
         // otherwise), so this posting spends at most what is left and the
         // documented ceiling holds for every tenant, not just healthy ones.
         const remaining = MAX_DETAIL_REQUESTS - requests;
-        const policy = { ...RETRY_POLICY, retries: Math.min(RETRY_POLICY.retries, remaining - 1) };
+        const policy = { ...RETRY_POLICY, retries: Math.min(RETRY_POLICY.retries, remaining - 1), maxAttempts: remaining };
         // Fetched once and parsed twice: the location and the date both live in
         // this one document, and a second GET for the date would double the
         // cost of the enrichment for a field that is already in hand.
         let detail;
         try {
-          detail = await fetchJsonWithRetry(meteredCtx, `${ep.cxsBase}${externalPath}`, detailOpts, policy);
-        } catch {
+          detail = await wdFetchJson(meteredCtx, `${ep.cxsBase}${externalPath}`, detailOpts, policy);
+        } catch (err) {
           // Fail soft, per posting. A detail document that 404s, rate-limits or
           // returns something unexpected leaves the placeholder exactly as it
           // was, which is the pre-#3860 behaviour — never a dropped posting and
           // never an empty location, which reads as "location unknown"
           // downstream and would be a worse lie than the count.
+          // The placeholder is flagged below so scan.mjs holds it for the next
+          // scan instead of booking a location reject.
           failed++;
+          console.error(`⚠️  workday: ${entry.name} detail fetch failed for ${externalPath} (status ${err?.status ?? 'none'}): ${err?.message ?? err}`);
           continue;
         }
         const places = locationsFromDetail(detail);
-        if (places === '') { failed++; continue; }
+        if (places === '') {
+          failed++;
+          console.error(`⚠️  workday: ${entry.name} detail document for ${externalPath} carried no location`);
+          continue;
+        }
         // The list row may already say "5 Locations · Remote". Replacing it
         // with the city would drop the only signal a Remote allow-list sees.
         const wasFullyRemote = typeof job.location === 'string' && REMOTE_SUFFIX_RE.test(job.location);
@@ -1280,6 +1668,9 @@ export default {
           job.postedAt = started;
           redated++;
         }
+      }
+      for (const job of jobs) {
+        if (isUnresolvedMultiLocation(job.location)) job.locationUnresolved = true;
       }
       if (allPlaceholders.length > 0) {
         const capped = pending.length > attempted ? `, ${pending.length - attempted} left unresolved by the ${MAX_DETAIL_REQUESTS}-request cap` : '';
@@ -1366,5 +1757,54 @@ export default {
     }
 
     return jobs;
+  },
+
+  /**
+   * Fill in the real location list for a job whose search-result location is
+   * a bare count placeholder ("6 Locations") — see isLocationCountPlaceholder
+   * above. No-ops immediately (no network call) for any job that already has
+   * a real location, so callers can invoke this unconditionally for every
+   * title-filter-passing job without paying a detail fetch for jobs that
+   * don't need one.
+   *
+   * CXS detail field path (verified live against Associated Bank JR105836):
+   * `jobPostingInfo.location` (string, primary site) +
+   * `jobPostingInfo.additionalLocations` (string array, the rest). Joined
+   * with "; " so location_filter's substring match sees every city.
+   *
+   * Any failure (unresolvable URL, network error, malformed response) leaves
+   * job.location as the placeholder — same "stays as-is" policy as
+   * icims.mjs's enrichDate.
+   */
+  async enrichLocation(job, ctx) {
+    if (!isUnresolvedMultiLocation(job.location)) return;
+    // The bulk resolver already tried this posting inside the request budget;
+    // a second GET would add volume for the same answer.
+    if (job.locationUnresolved) return;
+    if (!isLocationCountPlaceholder(job.location)) { job.locationUnresolved = true; return; }
+    const detailUrl = workdayDetailUrlFromJobUrl(job.url);
+    if (!detailUrl) { job.locationUnresolved = true; return; }
+    let json;
+    try {
+      json = await ctx.fetchJson(detailUrl, transportOpts({
+        redirect: 'error',
+        headers: {
+          accept: 'application/json',
+          'user-agent': BROWSER_LIKE_USER_AGENT,
+          'accept-language': 'en-US,en;q=0.9',
+        },
+      }));
+    } catch (err) {
+      job.locationUnresolved = true;
+      console.error(`⚠️  workday: detail fetch failed for ${detailUrl} (status ${err?.status ?? 'none'}): ${err?.message ?? err}`);
+      return;
+    }
+    const info = json?.jobPostingInfo;
+    const locations = info
+      ? [info.location, ...(Array.isArray(info.additionalLocations) ? info.additionalLocations : [])]
+        .filter((v) => typeof v === 'string' && v.trim())
+      : [];
+    if (locations.length) job.location = locations.join('; ');
+    else job.locationUnresolved = true;
   },
 };

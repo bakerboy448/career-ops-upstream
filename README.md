@@ -598,6 +598,10 @@ Wikidata: [Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org/
 
 See [LEGAL_DISCLAIMER.md](LEGAL_DISCLAIMER.md) for full details. This software is provided under the [MIT License](LICENSE) "as is", without warranty of any kind.
 
+## Development
+
+Run `pre-commit install` once per clone. Commit-stage hooks run the syntax lint (`npm run lint`), and pre-push runs the dashboard Go tests plus `node test-all.mjs --only <file>` for each changed test file, never the full suite (CI runs that). Run everything with `pre-commit run --all-files --hook-stage pre-push`.
+
 ## Contributors
 
 <a href="https://github.com/career-ops-hq/career-ops/graphs/contributors">

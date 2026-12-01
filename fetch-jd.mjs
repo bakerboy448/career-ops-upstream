@@ -21,6 +21,11 @@
  * expected "fall back to the browser path" case, not an error condition, and
  * a visible miss is the whole point: never a fabricated JD.
  *
+ * Exit 3 with the reason on stderr when the URL itself proves there is nothing
+ * to read: HTTP 404/410, or a 2xx response with an empty body. Every other
+ * response stays an exit 1 miss, because a JS-rendered page or a bot wall can
+ * still answer a browser or WebFetch.
+ *
  * Coverage is JD_TEXT_API_ATS (liveness-api.mjs), including company careers
  * pages that carry only a Greenhouse `?gh_jid=`, and canonical/share-link
  * Workable postings (description, requirements and benefits).
@@ -34,11 +39,38 @@
  */
 
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
+import { rejectPrivateOrInvalid } from './liveness-browser.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
+import { BROWSER_LIKE_USER_AGENT } from './user-agent.mjs';
 
 const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget reason to cap tighter
 const TIMEOUT_MS = 15_000;
+const UNREADABLE_EXIT = 3;
+
+/**
+ * @param {string} url
+ * @param {typeof fetch} [fetchImpl]
+ * @returns {Promise<string|null>} why the URL has nothing to read, or null when unproven
+ */
+export async function unreadablePostingReason(url, fetchImpl = fetch) {
+  if (rejectPrivateOrInvalid(url)) return null;
+  try {
+    const res = await fetchImpl(url, {
+      // A redirect target is not guarded here, so it stays an ordinary miss.
+      redirect: 'manual',
+      headers: { 'user-agent': BROWSER_LIKE_USER_AGENT },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (res.status === 404 || res.status === 410) return `the site answered HTTP ${res.status}`;
+    if (res.status >= 200 && res.status < 300 && !(await res.text()).trim()) {
+      return `the site answered HTTP ${res.status} with an empty page`;
+    }
+  } catch {
+    // A network failure proves nothing about the posting.
+  }
+  return null;
+}
 
 async function main() {
   const args = process.argv.slice(2);

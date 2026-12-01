@@ -9,7 +9,10 @@ permissions:
 
 jobs:
   dependency-review:
-    runs-on: ubuntu-latest
+    # The dependency-graph compare API returns 403 on a private repo without
+    # GitHub Advanced Security, so this job cannot run on the private fork.
+    if: github.repository != 'bakerboy448/career-ops'
+    runs-on: [self-hosted, Linux, X64, career-ops]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

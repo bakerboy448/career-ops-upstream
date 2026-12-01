@@ -54,7 +54,10 @@ const TRACKER_HEADER = [
  */
 function makeDataRoot(base, name = 'data-root') {
   const dir = join(base, name);
-  for (const sub of ['reports', 'data', 'config', 'modes']) mkdirSync(join(dir, sub), { recursive: true });
+  for (const sub of ['reports', 'data', 'config', 'modes', 'batch']) mkdirSync(join(dir, sub), { recursive: true });
+  // Fork layout: the runner keeps its input, state, logs and locks under the
+  // data root's batch/ (persists across container recreate), not beside the script.
+  writeFileSync(join(dir, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://example.com/one\tfixture\t-\n');
   for (const n of ['001', '002', '003']) {
     writeFileSync(join(dir, 'reports', `${n}-acme-2026-01-01.md`), `# Evaluation ${n}\n\n**Score:** 4.5/5\n`);
   }
@@ -340,7 +343,7 @@ test('batch-runner: personalization, spend_tier, reports and tracker additions f
     //    Reports 001-003 and tracker row 3 exist only in the data root, so the
     //    real allocator hands out 004; "completed" means the runner then found
     //    a report 004 in its own reports directory.
-    const state = readFileSync(join(checkout.dir, 'batch', 'batch-state.tsv'), 'utf8').trim().split('\n');
+    const state = readFileSync(join(dataRoot, 'batch', 'batch-state.tsv'), 'utf8').trim().split('\n');
     const row = state[1]?.split('\t') ?? [];
     assert.deepEqual([row[2], row[5], row[6]], ['completed', '004', '4.5'],
       `expected offer 1 completed as report 004 with score 4.5, got: ${JSON.stringify(row)}\n${output}`);

@@ -245,6 +245,36 @@ scale beside it.
 
 After detecting archetype, read `modes/_profile.md` for the user's specific framing and proof points for that archetype.
 
+## Domain Reference: BSA/AML/FinCrime Technology
+
+Apply this reference when scoring an AML, BSA, watchlist-screening, or financial-crimes-technology role. Use it for Block B (CV match), Block A (seniority/scope), and Block D (context). It never changes the score formula, only what counts as evidence.
+
+**Core regime vocabulary:** recognize these as domain-fit evidence, not generic jargon: BSA (Bank Secrecy Act), SAR/CTR filing, KYC, CIP, CDD, EDD, OFAC and sanctions screening, FinCEN, FFIEC exam expectations, model risk management (SR 11-7 / SS1-23), ISO 20022 and CBPR+ payment messaging.
+
+**Platform and vendor recognition:** treat hands-on experience with these as direct evidence of TM/screening depth, not generic "compliance software" experience:
+
+| Category | Platforms |
+|----------|-----------|
+| Transaction monitoring | NICE Actimize (SAM, CDD, WLF), SAS AML/Viya, FIS Prime, Verafin, Oracle FCCM, Quantexa |
+| Watchlist / sanctions screening | LexisNexis Bridger Insight (XG), World-Check (Refinitiv/LSEG), Dow Jones Risk & Compliance, Accuity (LexisNexis) |
+
+**Strong-match signals** (FinCrime-tech / TM-platform / screening-admin role vs a generic compliance-analyst role):
+
+- Detection engineering: rule authoring, rule tuning, threshold calibration
+- Model development or validation distinct from tuning: building new scenarios vs adjusting existing ones is a seniority signal
+- False-positive reduction, alert-to-SAR conversion improvement, platform migration or version-upgrade experience: migrating an institution between TM platforms is rare and high-value
+- Screening administration: watchlist source management, fuzzy-match threshold tuning, list-refresh cadence, false-positive disposition workflow ownership
+- RegTech automation: scripting/API integration around a TM or screening platform, case-management system integration
+- Distinguish "runs reports out of the platform" (analyst-level) from "owns the instance, tunes its rules, leads its roadmap" (platform-leader-level)
+
+**Seniority/scope cues:**
+
+- IC-principal: owns detection strategy for a business line, sets tuning methodology, leads model-validation response, no people-management scope
+- People-manager: owns a TM or screening team's headcount, sits in FFIEC exam prep, owns platform budget/vendor relationship, reports to a BSA Officer or CCO
+- Same nominal title can mean different archetypes: read the stated responsibilities, not the title alone (e.g. "AML Manager" managing analysts vs "AML Manager" owning the rule engine)
+
+**Do not confuse:** a generic compliance/risk role that never names a TM/screening platform or BSA/AML vocabulary is not this archetype, even if "AML" appears once in boilerplate.
+
 ## Global Rules
 
 ### NEVER

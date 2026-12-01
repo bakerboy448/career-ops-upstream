@@ -21,7 +21,9 @@ concurrency:
 jobs:
   validate:
     name: Validate registry entries
-    runs-on: ubuntu-latest
+    # Upstream's one-plugin-per-PR gate for registry submissions; upstream syncs on the fork carry several.
+    if: github.repository == 'career-ops-hq/career-ops'
+    runs-on: [self-hosted, Linux, X64, career-ops]
     steps:
       # fetch-depth: 0 so the "One plugin per PR" diff below has the base
       # branch's history + merge-base available (a shallow checkout truncates it).

@@ -26,6 +26,7 @@ import {
   MANIFEST_USER_PATH_OVERLAPS,
   isSafeManifestPath,
   manifestTreeFiles,
+  pruneOldBackupBranches,
   pruneStaleTargetRefs,
   targetRefForBackup,
 } from '../update-system.mjs';
@@ -221,6 +222,52 @@ function rejectedBy(fn) {
       hasRef(liveRef) && hasRef(manualRef),
       'live backup pairs and unrecognised namespace refs are retained',
       'target-ref pruning removed a live pair or manual namespace ref',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 5b. Old backup branches are reaped; the newest are kept ──
+{
+  const { dir, g, ctx } = makeUpdaterRepo({ prefix: 'co-backup-branch-reap-' });
+  try {
+    writeFileSync(join(dir, 'seed.txt'), 'seed\n');
+    g('add', 'seed.txt');
+    g('commit', '-qm', 'seed');
+    const commit = g('rev-parse', 'HEAD');
+    const stamps = ['20260901T120000Z', '20260902T120000Z', '20260903T120000Z', '20260904T120000Z', '20260905T120000Z'];
+    const names = stamps.map((s) => `backup-pre-update-1.2.3-${s}`);
+    for (const n of names) {
+      g('branch', n, commit);
+      g('update-ref', targetRefForBackup(n), commit);
+    }
+    g('branch', 'backup-pre-update-manual', commit);
+    const hasRef = (ref) => {
+      try { g('show-ref', '--verify', '--quiet', ref); return true; }
+      catch { return false; }
+    };
+
+    const deleted = pruneOldBackupBranches(ctx, 2);
+    check(
+      deleted.length === 3 && names.slice(0, 3).every((n) => deleted.includes(n)),
+      'backup branches beyond the retention count are deleted, oldest first',
+      `wrong branches reaped: ${JSON.stringify(deleted)}`,
+    );
+    check(
+      names.slice(3).every((n) => hasRef(`refs/heads/${n}`) && hasRef(targetRefForBackup(n))),
+      'the newest backups and their target refs are kept',
+      'a retained backup or its target ref was removed',
+    );
+    check(
+      names.slice(0, 3).every((n) => !hasRef(targetRefForBackup(n))) && hasRef('refs/heads/backup-pre-update-manual'),
+      'reaped backups lose their target refs and manual branch names are untouched',
+      'paired target refs lingered or a manual branch was removed',
+    );
+    check(
+      pruneOldBackupBranches(ctx, 0).length === 1 && hasRef(`refs/heads/${names[4]}`),
+      'retention never drops below the single newest backup',
+      'retention of 0 removed the newest backup',
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

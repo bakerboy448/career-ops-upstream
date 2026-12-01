@@ -365,6 +365,7 @@ export function legacyParentManifest() {
     'lib/is-main-module.mjs',
     'lib/yaml-document.mjs',
     'lib/template-manifest.mjs',
+    'lib/title-level.mjs',
   ];
   return SYSTEM_PATHS;
 }
@@ -2039,6 +2040,33 @@ export function pruneStaleTargetRefs(ctx = {}) {
     }
   }
   return pruned;
+}
+
+/** Newest strict updater backup branches kept after a successful update. */
+export const BACKUP_BRANCH_RETENTION = 3;
+
+/**
+ * Delete strict-named updater backup branches beyond the newest `keep`, and the
+ * target refs paired with them. Manual/unrecognised names and the checked-out
+ * branch are never touched.
+ * @param {{git?: Function}} [ctx] - Test seam; defaults to the ROOT-bound runner.
+ * @param {number} [keep] - How many newest backups to retain (minimum 1).
+ * @returns {string[]} Deleted branch names.
+ */
+export function pruneOldBackupBranches(ctx = {}, keep = BACKUP_BRANCH_RETENTION) {
+  const runGit = ctx.git || git;
+  const current = runGit('rev-parse', '--abbrev-ref', 'HEAD').trim();
+  const names = runGit('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*')
+    .split('\n').map(b => b.trim()).filter(b => BACKUP_BRANCH_RE.test(b));
+  names.sort((a, b) => backupTimestamp(b) - backupTimestamp(a) || (a < b ? 1 : -1));
+  const deleted = [];
+  for (const name of names.slice(Math.max(1, keep))) {
+    if (name === current) continue;
+    runGit('branch', '-D', name);
+    deleted.push(name);
+  }
+  if (deleted.length > 0) pruneStaleTargetRefs(ctx);
+  return deleted;
 }
 
 function backupTimestamp(branchName) {
@@ -7545,6 +7573,13 @@ async function apply() {
     }
     console.log(`Updated ${updated.length} system paths.${skippedBranchCommit ? ' Staged, not committed (see above).' : ''}`);
     console.log(`Rollback available: node update-system.mjs rollback`);
+    try {
+      const reaped = pruneOldBackupBranches();
+      if (reaped.length > 0) console.log(`Removed ${reaped.length} old backup branch(es); kept the newest ${BACKUP_BRANCH_RETENTION}.`);
+    } catch (err) {
+      // Retention housekeeping must not turn a finished update into a failure.
+      console.error(`Updater warning: could not prune old backup branches (${err.message}).`);
+    }
 
   } finally {
     // Remove lock

@@ -46,6 +46,7 @@ import { VEJ_KEY_MONITOR } from './providers/vdab.mjs';
 import { PATH_BREAKING_CHAR, PATH_BREAKING_CHAR_ENCODED_ONCE } from './providers/arbeitsagentur.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
 import { atsVendorOf } from './ats-vendor.mjs';
+import { workdayFetch } from './providers/workday.mjs';
 import { linkedInJobId, linkedInGuestUrl } from './lib/linkedin-url.mjs';
 
 const TIMEOUT_MS = 8_000;
@@ -303,6 +304,7 @@ const ATS_PROVIDERS = [
       ? `https://${shard}.myworkdaysite.com/wday/cxs/${tenant}/${site}/job/${jobPath}`
       : `https://${tenant}.${shard}.myworkdayjobs.com/wday/cxs/${tenant}/${site}/job/${jobPath}`,
     interpretStatuses: [403],
+    apiUnavailableUncertain: true,
     async interpret(res) {
       let json;
       try {
@@ -1146,6 +1148,7 @@ export function resolveAtsApi(rawUrl) {
       interpretStatuses: provider.interpretStatuses,
       api404Authoritative: provider.api404Authoritative !== false,
       interpretBoard: provider.interpretBoard,
+      apiUnavailableUncertain: provider.apiUnavailableUncertain === true,
     };
   }
   return null;
@@ -1225,7 +1228,7 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
   }
   const resolved = resolveAtsApi(url);
   if (!resolved) return null;
-  const { ats, apiUrl, method, body, parts, interpret, interpretStatuses, timeoutMs, throttleMs, accept, headers, followEmbed, api404Authoritative, interpretBoard } = resolved;
+  const { ats, apiUrl, method, body, parts, interpret, interpretStatuses, timeoutMs, throttleMs, accept, headers, followEmbed, api404Authoritative, interpretBoard, apiUnavailableUncertain } = resolved;
   const cacheBoard = Boolean(boardCache && interpretBoard);
   // Checked before the throttle: a board already in hand costs no request.
   if (cacheBoard && boardCache.has(apiUrl)) return interpretBoard(boardCache.get(apiUrl), parts);
@@ -1241,7 +1244,7 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
   try {
     let res;
     try {
-      res = await fetch(apiUrl, {
+      res = await (ats === 'workday' ? workdayFetch : fetch)(apiUrl, {
         method,
         headers: { 'user-agent': DEFAULT_USER_AGENT, accept: accept || 'application/json', ...headers },
         body,
@@ -1286,7 +1289,13 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
     if (res.status === 200) {
       return { result: 'active', code: `${ats}_api_ok`, reason: 'ATS API returns the posting (live)' };
     }
-    return null; // 429/5xx/other → inconclusive, fall back to the browser check
+    // Workday only: a throttled or failing CXS API says nothing about the
+    // posting, and its browser fallback reads the unrendered SPA as expired
+    // (CIBC reqs, 2026-10). Report uncertain so a later scan retries.
+    if (apiUnavailableUncertain && (res.status === 429 || res.status >= 500)) {
+      return { result: 'uncertain', code: `${ats}_api_unavailable`, reason: `ATS API answered ${res.status} — inconclusive, retry later` };
+    }
+    return null; // other statuses → inconclusive, fall back to the browser check
   } catch {
     return null; // interpret abort / unexpected error → inconclusive
   } finally {

@@ -201,6 +201,8 @@ To propose a source (yours or anyone's): [open a source proposal](https://github
 
 ## Development
 
+Run `pre-commit install` once per clone. Commit-stage hooks run the syntax lint (`npm run lint`), and pre-push runs the dashboard Go tests plus `node test-all.mjs --only <file>` for each changed test file, never the full suite (CI runs that). Run everything with `pre-commit run --all-files --hook-stage pre-push`.
+
 ```bash
 # Scripts
 npm run doctor                # Setup validation

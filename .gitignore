@@ -59,6 +59,7 @@ batch/*
 !batch/batch-prompt.md
 !batch/batch-prompt-match.md
 !batch/batch-runner.sh
+!batch/claude-json-log.mjs
 !batch/company-scope.mjs
 !batch/jd-rescue.mjs
 # No trailing slash, so git descends into the two keeper directories. A slashed
@@ -90,6 +91,11 @@ batch/tmp/
 !/jds/
 jds/*
 !jds/.gitkeep
+# offer-prep output (PII) — documented for parity with upstream's data-contract
+# check; the /data blanket rule above already ignores the whole subtree first,
+# so this negation is inert on this fork and never re-tracks a .gitkeep here.
+data/offers/*
+!data/offers/.gitkeep
 
 # Personal documents — never commit scans or copies of these (PII).
 # Catches common identity/credential filenames so they can't be staged by accident.
@@ -313,9 +319,11 @@ data/interview-prep/
 .next/
 web/.next/
 web/out/
-
 # harvest-buildlist.mjs output — a generated, user-specific company list
 # (which companies YOU chose to track), and its --resume progress file.
 # Regenerate with `npm run harvest:buildlist`.
 buildlist-*.yml
 buildlist-*.yml.progress.json
+# aj custom agents live in CareerData (data layer), symlinked in locally
+.claude/agents
+!config/local-paths.txt

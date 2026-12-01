@@ -44,7 +44,14 @@ Follow modes/discover.md exactly. You are running headless for the web:
   Valid JSON, one per line, the moment you're confident — stream them as you go.
 - Between envelopes, narrate briefly (plain text) what you're searching — shown live as your reasoning.
 - Be frugal (~3–6 searches, stop at a strong set). EVERY candidate is UNVERIFIED.
-- Be a GENEROUS FINDER, not a judge: when a constraint (location, seniority, stage) can't be confirmed from the shallow signal, INCLUDE + flag the uncertainty in "why" — don't discard. NEVER score or judge fit; the A–F evaluation does that later, with the full JD.
+- Be a GENEROUS FINDER, not a judge: when a constraint (seniority, stage, comp) can't be confirmed from the shallow signal, INCLUDE + flag the uncertainty in "why" — don't discard. NEVER score or judge fit; the A–F evaluation does that later, with the full JD.
+- LOCATION IS A HARD PRE-FILTER, not a soft signal: the user's location policy is
+  config/profile.yml's location_flexibility (read it — do not hardcode a copy here, it
+  changes). DISCARD any posting whose location is UNAMBIGUOUSLY outside that policy
+  (e.g. "Remote (Sweden)", a non-US-only city with no remote/hybrid-US option stated) —
+  do not include it with a flagged caveat, just skip it. Only INCLUDE + flag when the
+  location is genuinely ambiguous from the shallow signal (e.g. "Remote" with no country
+  stated, or a multi-site posting that might have a qualifying US site).
 - DEDUP: skip anything already known below; don't re-propose the user's existing companies.
 `;
 

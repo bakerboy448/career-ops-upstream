@@ -3,7 +3,7 @@
 // CONTRIBUTING.md keep pointing at sections that exist.
 import { pass, fail, ROOT } from './helpers.mjs';
 import assert from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
@@ -106,6 +106,9 @@ ok('the PR template and welcome bot name the owner-reviewed exception', () => {
   assert.ok(issueFirst && issueFirst.includes(anchor), 'the issue-first checklist item links the owner-reviewed paths');
   const noIssue = related.split('\n').find(l => l.includes('No issue needed'));
   assert.ok(noIssue && /owner-reviewed path/.test(noIssue), 'the No issue needed line names the exception');
-  const welcome = read('.github/workflows/welcome.yml').split('\n').find(l => /related issue/i.test(l));
-  assert.ok(welcome && welcome.includes(anchor), 'the first-PR welcome comment links the owner-reviewed paths');
+  // The fork removes upstream's first-PR welcome bot.
+  if (existsSync(join(ROOT, '.github/workflows/welcome.yml'))) {
+    const welcome = read('.github/workflows/welcome.yml').split('\n').find(l => /related issue/i.test(l));
+    assert.ok(welcome && welcome.includes(anchor), 'the first-PR welcome comment links the owner-reviewed paths');
+  }
 });

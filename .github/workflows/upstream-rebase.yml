@@ -1,0 +1,153 @@
+name: Upstream rebase
+
+# Rebases the fork's commits onto santifer/career-ops main once a day and
+# force-pushes main with a lease on the SHA it started from. It refuses to
+# push when the rebase conflicts, when the test job's suite fails, or when
+# main moved during the run. A conflict aborts the rebase and fails the job.
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-rebase
+  cancel-in-progress: false
+
+jobs:
+  rebase:
+    runs-on: [self-hosted, Linux, X64, hetzner]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          # Upstream code runs in the test steps: no token in .git/config.
+          persist-credentials: false
+
+      - name: Fetch upstream and count commits behind
+        id: upstream
+        run: |
+          git fetch --no-tags https://github.com/santifer/career-ops.git main
+          upstream=$(git rev-parse FETCH_HEAD)
+          old=$(git rev-parse HEAD)
+          behind=$(git rev-list --count "HEAD..$upstream")
+          echo "main=$old upstream=$upstream behind=$behind"
+          {
+            echo "upstream=$upstream"
+            echo "old=$old"
+            echo "behind=$behind"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Rebase the fork stack onto upstream
+        if: steps.upstream.outputs.behind != '0'
+        env:
+          UPSTREAM: ${{ steps.upstream.outputs.upstream }}
+          OLD: ${{ steps.upstream.outputs.old }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email 'actions@bakerflix.app'
+          # A commit whose FORK.md row reads "dropped:" is skipped when it
+          # conflicts, because upstream merged its own version of the change.
+          ok=0
+          git rebase "$UPSTREAM" && ok=1
+          while [ "$ok" = 0 ]; do
+            subject=$(git log -1 --format=%s REBASE_HEAD)
+            if git show "$OLD:FORK.md" | grep -qF "| $subject | dropped:"; then
+              echo "skipping dropped commit: $subject"
+              git rebase --skip && ok=1
+            else
+              commit=$(git log -1 --format='%h %s' REBASE_HEAD)
+              files=$(git diff --name-only --diff-filter=U | paste -sd ' ' -)
+              git rebase --abort
+              echo "::error::rebase onto upstream ${UPSTREAM:0:8} conflicts at $commit in: $files"
+              exit 1
+            fi
+          done
+          echo "rebased: $(git rev-list --count "$UPSTREAM..HEAD") fork commits on ${UPSTREAM:0:8}"
+
+      # Replaces each open UPSTREAM #N commit with PR #N's current squashed
+      # diff (review fixes make the old commit stale), drops commits whose
+      # FORK.md row reads "dropped:", then runs the fork commit gate. A diff
+      # that does not apply fails the job with the PR number; nothing is pushed.
+      - name: Refresh open PR commits and run the fork commit gate
+        id: refresh
+        env:
+          UPSTREAM: ${{ steps.upstream.outputs.upstream }}
+          BEHIND: ${{ steps.upstream.outputs.behind }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email 'actions@bakerflix.app'
+          before=$(git rev-parse HEAD)
+          node .github/scripts/refresh-pr-commits.mjs "$UPSTREAM"
+          if [ "$BEHIND" != '0' ] || [ "$(git rev-parse HEAD)" != "$before" ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            node .github/scripts/fork-commit-gate.mjs "$UPSTREAM"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The steps from here to the Go tests copy the `test` job in test.yml.
+      - name: Set up the Node floor (22.13) for syntax compatibility
+        if: steps.refresh.outputs.needed == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.13'
+      - if: steps.refresh.outputs.needed == 'true'
+        run: npm run lint
+      - name: Set up Node 24 for the test suite
+        if: steps.refresh.outputs.needed == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - if: steps.refresh.outputs.needed == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - if: steps.refresh.outputs.needed == 'true'
+        run: npm install --ignore-scripts
+      - if: steps.refresh.outputs.needed == 'true'
+        run: node install-latex-engine.mjs
+      - name: Warm the tectonic package cache
+        if: steps.refresh.outputs.needed == 'true'
+        run: printf '\\documentclass{article}\\begin{document}x\\end{document}\n' | ./tectonic --outdir "$RUNNER_TEMP" -
+      - if: steps.refresh.outputs.needed == 'true'
+        run: node test-all.mjs --quick
+      - name: Go dashboard tests
+        if: steps.refresh.outputs.needed == 'true'
+        run: go test ./...
+        working-directory: dashboard
+
+      # A push made with GITHUB_TOKEN starts no workflows, so Tests and Deploy
+      # web would never run on the new main. A push over SSH with a write
+      # deploy key does start them, and may change files under
+      # .github/workflows, which upstream commits do. The key exists only in
+      # this step's environment, never during checkout, rebase, or tests.
+      # Host keys are GitHub's published ones; host-key checking stays on.
+      - name: Push main with a lease on the starting SHA
+        if: steps.refresh.outputs.needed == 'true'
+        env:
+          OLD: ${{ steps.upstream.outputs.old }}
+          SSH_KEY: ${{ secrets.UPSTREAM_REBASE_SSH_KEY }}
+        run: |
+          key="$RUNNER_TEMP/upstream-rebase-key"
+          hosts="$RUNNER_TEMP/upstream-rebase-known-hosts"
+          (umask 077 && printf '%s\n' "$SSH_KEY" > "$key")
+          unset SSH_KEY
+          cat > "$hosts" <<'EOF'
+          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
+          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
+          EOF
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$hosts"
+          git push --force-with-lease="main:$OLD" git@github.com:bakerboy448/career-ops.git HEAD:main
+          echo "main: ${OLD:0:8} -> $(git rev-parse --short=8 HEAD)"
+
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upstream-rebase-key" "$RUNNER_TEMP/upstream-rebase-known-hosts"

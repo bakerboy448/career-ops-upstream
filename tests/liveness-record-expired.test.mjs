@@ -196,7 +196,8 @@ test('a title, company or location the writer escaped is not escaped a second ti
   const rewritten = parseScanHistoryLine(formatScanHistoryRow(row, '2026-09-04', 'skipped_expired'));
   assert.equal(rewritten.title, '+1 Platform Engineer');
   assert.equal(rewritten.company, '@Home Health');
-  assert.equal(rewritten.location, '-Remote');
+  // The location is canonicalized by the writer (a leading dash is not kept), so only title and company carry the escape.
+  assert.equal(rewritten.location, 'Remote');
 });
 
 test('a URL already recorded dead is not recorded twice', () => {
@@ -412,8 +413,10 @@ test('recording is a no-op when no history file exists', async () => {
 test('a recorded expired row is pinned until the configured recheck window passes', () => {
   const row = { firstSeen: '2026-07-01', status: 'skipped_expired' };
 
-  // No TTL configured: pinned, exactly as before.
-  assert.equal(shouldDedupScanHistoryRow(row, { today: '2026-08-07' }), true);
+  // No TTL configured: the 7-day default window applies to expired rows only.
+  assert.equal(shouldDedupScanHistoryRow(row, { today: '2026-07-05' }), true);
+  assert.equal(shouldDedupScanHistoryRow(row, { today: '2026-08-07' }), false);
+  assert.equal(shouldDedupScanHistoryRow({ firstSeen: '2026-07-01', status: 'added' }, { today: '2026-08-07' }), true);
 
   // Inside the window: still pinned.
   assert.equal(shouldDedupScanHistoryRow(row, { recheckAfterDays: 90, today: '2026-08-07' }), true);

@@ -4,15 +4,13 @@
 # job, so this file stays under CODEOWNERS like every other workflow.
 name: Copilot setup steps
 
+# Dispatch only: the fork runs no hosted-runner job on push or pull_request.
 on:
   workflow_dispatch:
-  push:
-    paths: [.github/workflows/copilot-setup-steps.yml]
-  pull_request:
-    paths: [.github/workflows/copilot-setup-steps.yml]
 
 jobs:
   copilot-setup-steps:
+    if: github.repository == 'career-ops-hq/career-ops'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -27,6 +25,6 @@ jobs:
           node-version: '24'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27'
+          go-version: '1.27.3'
           cache-dependency-path: dashboard/go.sum
       - run: npm install --ignore-scripts

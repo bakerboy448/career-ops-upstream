@@ -22,6 +22,7 @@ import { reconcileInbox } from "@/lib/inbox-pending.mjs";
 // run-cli-support.mjs — see report-files.mjs for why it lives there.
 import { isReservedReportFile } from "@/lib/report-files.mjs";
 import { firstMarkdownLinkTarget, postingHref, soleMarkdownLinkTarget } from "@/lib/posting-url.mjs";
+import { findStoredJd, readStoredJdEntries } from "@/lib/stored-jd.mjs";
 import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 // Pure parser, no I/O — shared with the apply flow's CV resolver so the two
 // don't drift into two different definitions of "which report does this
@@ -75,6 +76,22 @@ export function careerOpsRoot(): string {
 }
 
 /**
+ * A shipped seed or template (config/profile.example.yml, templates/*.yml).
+ * A copy under the data root wins, else the engine checkout's. Under the
+ * folder-mount image the data root holds only user files, so the read falls
+ * through to the code root.
+ */
+export function shippedFilePath(...rel: string[]): string {
+  const fromData = path.join(careerOpsRoot(), ...rel);
+  return fs.existsSync(fromData) ? fromData : path.join(careerOpsCodeRoot(), ...rel);
+}
+
+/** Absolute path to the engine checkout (SYSTEM layer: modes, templates, scripts). */
+export function careerOpsCodeRoot(): string {
+  return resolveCodeRoot(process.cwd(), process.env);
+}
+
+/**
  * Absolute path to a core root script (e.g. doctor, verify-portals). The `.mjs`
  * is assembled here from the bare name so the literal never appears as a direct
  * `execFile`/`spawn` argument — Next's bundler statically traces such literals
@@ -114,7 +131,7 @@ function read(rel: string): string | null {
 }
 
 export type InboxFit = { score: number; reason: string };
-export type InboxJob = { url: string; company: string; role: string; location?: string; compensation?: string; done: boolean; postedAt?: string; rankStamp?: string; fit?: InboxFit | null };
+export type InboxJob = { savedPostingHref?: string | null; url: string; company: string; role: string; location?: string; compensation?: string; done: boolean; postedAt?: string; rankStamp?: string; fit?: InboxFit | null };
 
 /** Parse data/pipeline.md. The row grammar and its labeled-segment handling
  *  live in pipeline-table.mjs — see there for the column rules (#1015, #1017). */
@@ -124,9 +141,11 @@ export function readInbox(applications: Pick<Application, "url">[] = readApplica
   // unreadable inbox does not show up as an empty one (web/AGENTS.md).
   const jobs = cachedFileValue(file, "inbox", (text) => parseInbox(text));
   if (!jobs) return [];
+  const entries = readStoredJdEntries(path.join(careerOpsRoot(), "jds"));
   // Copy each cached row before reconcile. reconcileInbox passes unmatched
   // jobs through as-is, so a caller editing one would edit the cache.
-  return reconcileInbox(jobs.map((job) => ({ ...job })), applications);
+  return reconcileInbox(jobs.map((job) => ({ ...job })), applications)
+    .map((job) => ({ ...job, savedPostingHref: savedPostingHref(job.url, entries) }));
 }
 
 /**
@@ -302,6 +321,7 @@ export async function readInboxAges(urls: string[], today: string): Promise<Reco
 }
 
 export type Application = {
+  savedPostingHref?: string | null;
   n: string;
   /** Day the role was evaluated and entered in the tracker. */
   date: string;
@@ -354,7 +374,8 @@ export function readApplications(): Application[] {
   // a caller that pushes, splices or edits a field cannot poison the next read,
   // and each request gets its own list identity for React. Row fields are
   // strings, so a shallow copy is enough.
-  return rows ? rows.map((row) => ({ ...row })) : [];
+  const entries = readStoredJdEntries(path.join(root, "jds"));
+  return rows ? rows.map((row) => ({ ...row, savedPostingHref: savedPostingHref(row.url, entries) })) : [];
 }
 
 export type TrackerShape = "missing" | "empty" | "malformed" | "rows";
@@ -741,6 +762,32 @@ export function isRegularContainedFile(p: string, root: string): boolean {
   }
 }
 
+/** The saved JD for a report/tracker number or posting URL. The file must
+ *  be a regular file that resolves inside jds/. */
+export function findStoredJdFor(source: string, options: { kind?: "pdf"; entries?: string[] } = {}): { filename: string; kind: "md" | "pdf"; path: string } | null {
+  if (/\s/.test(source)) return null;
+  let url = source;
+  if (/^\d+$/.test(source)) {
+    const report = readReport(source);
+    const fromReport = report?.content.match(/^\*\*URL:\*\*\s*(\S+)/m)?.[1] ?? null;
+    url = fromReport || findPostingUrl(source) || "";
+  }
+  const jdsDir = path.join(careerOpsRoot(), "jds");
+  const hit = findStoredJd(jdsDir, url, {
+    ...options,
+    accept: (filename) => isRegularContainedFile(path.join(jdsDir, filename), jdsDir),
+  });
+  if (!hit) return null;
+  const p = path.join(jdsDir, hit.filename);
+  return isRegularContainedFile(p, jdsDir) ? { ...hit, path: p } : null;
+}
+
+export function savedPostingHref(value: string, entries?: string[]): string | null {
+  const url = postingHref(value);
+  return url && findStoredJdFor(url, { kind: "pdf", entries })
+    ? `/api/jd/by-url?${new URLSearchParams({ url, kind: "pdf" })}` : null;
+}
+
 export function readReport(n: string): ReportData | null {
   return readReportFile(findReportFile(n));
 }
@@ -764,6 +811,24 @@ export function findApplication(n: string): Application | null {
   if (!/^\d+$/.test(n)) return null;
   const target = Number(n);
   return readApplications().find((a) => parseInt(a.n, 10) === target) ?? null;
+}
+
+/**
+ * Look up a role's original posting URL by application number from
+ * data/pipeline.md's Processed section (`- [x] #NNN | <url> | ...`). Report
+ * .md files never carry a URL header field (tolerant-parse-by-design per
+ * parseReport), so this is the only source for the report page's "posting"
+ * link and the Apply button's URL gate.
+ */
+export function findPostingUrl(n: string): string | null {
+  const md = read("data/pipeline.md");
+  if (!md) return null;
+  const re = new RegExp(`^\\s*-\\s*\\[[xX ]\\]\\s*#0*${n}\\s*\\|\\s*(\\S+)`);
+  for (const line of md.split("\n")) {
+    const m = line.match(re);
+    if (m && /^https?:\/\//i.test(m[1])) return m[1];
+  }
+  return null;
 }
 
 /** The CANONICAL user-customization file the CLI/TUI reads. Durable facts the
@@ -888,13 +953,21 @@ const DEFAULT_EVAL_MODE = "modes/oferta.md";
  * the directory is unreadable or nothing in it looks like an evaluation mode —
  * a wrong-but-working English evaluation beats a run that cannot start.
  */
-function resolveEvalModeFile(root: string, modesDir: string): string {
+function resolveEvalModeFile(roots: string[], modesDir: string): string {
   if (modesDir === "modes") return DEFAULT_EVAL_MODE;
+  for (const root of roots) {
+    const found = findEvalModeIn(root, modesDir);
+    if (found) return found;
+  }
+  return DEFAULT_EVAL_MODE;
+}
+
+function findEvalModeIn(root: string, modesDir: string): string | null {
   let names: string[];
   try {
     names = fs.readdirSync(path.join(root, modesDir));
   } catch {
-    return DEFAULT_EVAL_MODE;
+    return null;
   }
   for (const name of names.sort()) {
     // `_shared.md`, `_profile.md` and friends are includes, never entry points.
@@ -906,7 +979,7 @@ function resolveEvalModeFile(root: string, modesDir: string): string {
       /* unreadable file — keep looking */
     }
   }
-  return DEFAULT_EVAL_MODE;
+  return null;
 }
 
 /**
@@ -958,6 +1031,7 @@ export function readLanguageConfig(): LanguageConfig {
   } catch {
     /* no profile yet, or malformed — defaults are correct */
   }
+  // Fork: a user copy under the data root wins; shipped localized modes live at the code root.
   const modesDir = modesDirs[0];
-  return { output, modesDir, modesDirs, evalModeFile: resolveEvalModeFile(codeRoot, modesDir) };
+  return { output, modesDir, modesDirs, evalModeFile: resolveEvalModeFile([careerOpsRoot(), codeRoot], modesDir) };
 }

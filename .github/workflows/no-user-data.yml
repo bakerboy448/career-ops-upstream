@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   guard:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, career-ops]
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -87,6 +87,8 @@ jobs:
                 'batch/batch-prompt.md',
                 'batch/batch-prompt-match.md',
                 'batch/batch-runner.sh',
+                'batch/claude-json-log.mjs',
+                'batch/pipeline-to-batch-input.mjs',
                 'batch/company-scope.mjs',
                 'batch/jd-rescue.mjs',
                 'batch/logs/.gitkeep',

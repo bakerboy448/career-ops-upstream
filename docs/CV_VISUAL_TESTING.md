@@ -55,8 +55,9 @@ The suite uses one worker, deterministic A4/printable dimensions, UTC, a light c
 `test-results/cv-visual-artifacts/<template>-<fixture>/` contains `cv.pdf`, each
 `page-*.png`, extracted `ats.txt`, and `layout.json` with geometry and pagination
 diagnostics. Failures also produce expected, actual, and pixel-diff images under
-`test-results/cv-visual-results/`. The CI job uploads both directories on success
-and failure, so reviewers can inspect the PDF, every page, and text extraction.
+`test-results/cv-visual-results/`. The CI job uploads both directories only when
+the job fails, kept for 1 day, so reviewers can inspect the PDF, every page, and
+text extraction of a failing run. Run the suite locally for a passing run's output.
 
 For a failing case, inspect its diagnostics and all PDF pages before changing a
 baseline. Pay particular attention to long heading/date rows, content close to

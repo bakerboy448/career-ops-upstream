@@ -44,7 +44,7 @@ export function slugify(s) {
  *
  * @param {string} input - The application/report selector (e.g. "018").
  * @param {string} today - YYYY-MM-DD.
- * @param {string} root - careerOpsRoot().
+ * @param {string} root - careerOpsRoot() (per-user DATA root: config/profile.yml, .career-ops-web/, output/).
  * @param {(input: string) => string | null} findReportFile - career-ops.ts's findReportFile.
  * @returns {{ok: true, paths: PdfPaths} | {ok: false, error: string}}
  */

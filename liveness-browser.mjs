@@ -757,11 +757,36 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
     // insufficient_content, also `uncertain` but with a code that says the page
     // did render something.
     if (verdict.code === 'insufficient_content' && !reading.bodyText.trim()) {
-      verdict = {
-        result: 'uncertain',
-        code: 'empty_page',
-        reason: 'page still empty when the poll ended — not trusted as evidence of removal',
-      };
+      const documentText = await response?.text?.().catch(() => null);
+      verdict = status >= 200 && status < 300 && documentText?.trim() === ''
+        ? {
+            result: 'uncertain',
+            code: 'empty_document',
+            reason: `HTTP ${status} with an empty document — nothing to read or render`,
+          }
+        : {
+            result: 'uncertain',
+            code: 'empty_page',
+            reason: 'page still empty when the poll ended — not trusted as evidence of removal',
+          };
+    }
+
+    // Workday renders its posting client-side and has an authoritative per-job
+    // API (404 = removed, 403 S22 = withdrawn) that rung 1 reads first. The
+    // browser only runs when that API call was inconclusive (egress proxy
+    // error, 429, timeout), and there a thin shell is a render failure, not a
+    // closure: live CIBC reqs 2618461, 2620708 and 2616231 were written as
+    // skipped_expired this way on the day they were first seen.
+    if (verdict.code === 'insufficient_content') {
+      let wdHost = '';
+      try { wdHost = new URL(url).hostname; } catch { /* not a URL: leave empty */ }
+      if (/(^|\.)myworkdayjobs\.com$/i.test(wdHost)) {
+        verdict = {
+          result: 'uncertain',
+          code: 'workday_render_unconfirmed',
+          reason: 'Workday page did not render the posting and its API was inconclusive — not trusted as evidence of removal',
+        };
+      }
     }
 
     if (page && page._blockedByGuard) {

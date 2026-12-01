@@ -36,7 +36,9 @@ permissions:
 jobs:
   direction-gate:
     name: direction-gate
-    runs-on: ubuntu-latest
+    # Upstream maintainer governance; the fork has no use for it.
+    if: github.repository != 'bakerboy448/career-ops'
+    runs-on: [self-hosted, Linux, X64, career-ops]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -13,7 +13,7 @@ const TRANSIENT = 'transient';
 try {
   const workdayModule = await import(pathToFileURL(join(ROOT, 'providers/workday.mjs')).href);
   const workday = workdayModule.default;
-  const { parseWorkdayResponse, workdayDedupKey } = workdayModule;
+  const { parseWorkdayResponse, workdayDedupKey, isLocationCountPlaceholder } = workdayModule;
 
   // dedupKey (#3439) — one requisition served under several sites of the same
   // tenant must collapse to one key; different tenants/instances must not.
@@ -820,8 +820,8 @@ try {
   }
 
   // fetch() retry — a hostile or misconfigured Retry-After (e.g. 86400s = a
-  // full day) must not be honored verbatim: it's clamped to
-  // RETRY_MAX_DELAY_MS * 4 (32s) so a single bad header can't stall a
+  // full day) must not be honored verbatim: a 429 is clamped to the rate-limit
+  // ladder's maxDelayMs * 2 (60s) so a single bad header can't stall a
   // tenant's fetch indefinitely, defeating the point of a bounded backoff.
   let hostileRetrySleepCalls = [];
   let hostileRetryAttempts = 0;
@@ -831,10 +831,52 @@ try {
     if (hostileRetryAttempts === 1) { const err = new Error('HTTP 429'); err.status = 429; err.retryAfter = '86400'; throw err; }
     return { total: 0, jobPostings: [] };
   }, { sleep: async (ms) => { hostileRetrySleepCalls.push(ms); } }));
-  if (hostileRetrySleepCalls[0] === 32_000) {
-    pass('workday.fetch() clamps an oversized Retry-After to RETRY_MAX_DELAY_MS * 4');
+  if (hostileRetrySleepCalls[0] === 60_000) {
+    pass('workday.fetch() clamps an oversized 429 Retry-After to 60 s');
   } else {
-    fail(`workday retry-after clamp: expected 32000ms, got ${JSON.stringify(hostileRetrySleepCalls)}`);
+    fail(`workday retry-after clamp: expected 60000ms, got ${JSON.stringify(hostileRetrySleepCalls)}`);
+  }
+
+  // A burst of 429s without Retry-After walks the slower rate-limit ladder
+  // (6 retries, 2 s doubling, 30 s cap) instead of giving up after 4 quick tries.
+  {
+    const sleeps = [];
+    let attempts = 0;
+    const entry = { name: 'BurstCo', careers_url: 'https://burstco.wd1.myworkdayjobs.com/careers' };
+    const jobs = await workday.fetch(entry, mkWorkdayCtx(async () => {
+      attempts++;
+      if (attempts <= 6) { const err = new Error('HTTP 429'); err.status = 429; throw err; }
+      return { total: 1, jobPostings: [{ title: 'After Burst', externalPath: '/job/board/after-burst' }] };
+    }, { sleep: async (ms) => { sleeps.push(ms); } }));
+    const backoffs = sleeps.filter((ms) => ms >= 1000);
+    const doubling = backoffs.length === 6 && backoffs.every((ms, i) => ms >= Math.min(2000 * 2 ** i, 29_750) && ms <= Math.min(2000 * 2 ** i, 29_750) + 250);
+    if (attempts === 7 && jobs.length === 1 && doubling) {
+      pass('workday.fetch() rides out six 429s with exponential backoff (2 s doubling to a 30 s cap)');
+    } else {
+      fail(`workday 429 ladder: attempts=${attempts}, jobs=${jobs.length}, sleeps=${JSON.stringify(sleeps)}`);
+    }
+  }
+
+  // Two boards on the same tenant never have requests in flight together, and
+  // a request backing off after a 429 keeps the tenant's other requests waiting.
+  {
+    let inFlight = 0;
+    let peak = 0;
+    const order = [];
+    const ctx = mkWorkdayCtx(async (_url, opts) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      const body = JSON.parse(opts.body);
+      order.push(body.searchText || 'all');
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return { total: 1, jobPostings: [{ title: `Job ${order.length}`, externalPath: `/job/board/j${order.length}` }] };
+    });
+    const a = { name: 'SameTenant A', careers_url: 'https://sametenant.wd1.myworkdayjobs.com/careers' };
+    const b = { name: 'SameTenant B', careers_url: 'https://sametenant.wd1.myworkdayjobs.com/careers' };
+    await Promise.all([workday.fetch(a, ctx), workday.fetch(b, ctx)]);
+    if (peak === 1) pass('workday.fetch() keeps one request in flight per tenant across concurrent boards');
+    else fail(`per-tenant concurrency: peak ${peak} concurrent requests to one tenant`);
   }
 
   // fetch() retry — a non-retryable 4xx (e.g. malformed request) breaks
@@ -1161,6 +1203,154 @@ try {
     pass('workday.fetch() stays silent (no truncation warning) under the liveness probe cap');
   } else {
     fail(`workday probe should emit no warning, got: ${JSON.stringify(probeWarnings)}`);
+  }
+
+  // isLocationCountPlaceholder — the search-endpoint rollup shape that hides
+  // the real multi-location list (verified live: Associated Bank JR105836).
+  const placeholderCases = [
+    ['6 Locations', true],
+    ['1 Location', true],
+    ['2 locations', true],
+    ['  3  Locations ', true],
+    ['Chicago, IL', false],
+    ['Green Bay, WI; Chicago, IL', false],
+    ['', false],
+    [undefined, false],
+    [null, false],
+    ['Locations', false], // no leading count — not the rollup shape
+  ];
+  let placeholderFails = 0;
+  for (const [input, expected] of placeholderCases) {
+    const got = isLocationCountPlaceholder(input);
+    if (got !== expected) {
+      placeholderFails++;
+      fail(`isLocationCountPlaceholder(${JSON.stringify(input)}) = ${got}, expected ${expected}`);
+    }
+  }
+  if (placeholderFails === 0) pass('isLocationCountPlaceholder classifies all cases correctly');
+
+  // enrichLocation — the multi-location rollup case (Associated Bank JR105836 shape).
+  // Detail endpoint = origin + /wday/cxs/{tenant}/{site} + externalPath, GET,
+  // jobPostingInfo.location + jobPostingInfo.additionalLocations.
+  const rollupJob = {
+    title: 'Financial Crimes Model Risk Manager - Emerging Threats',
+    url: 'https://associatedbank.wd1.myworkdayjobs.com/external_careers/job/WI-Green-Bay/Financial-Crimes-Model-Risk-Manager---Emerging-Threats_JR105836',
+    company: 'Associated Bank',
+    location: '6 Locations',
+  };
+  let enrichRequests = 0;
+  let enrichRequestedUrl = null;
+  await workday.enrichLocation(rollupJob, mkWorkdayCtx(async (url) => {
+    enrichRequests++;
+    enrichRequestedUrl = url;
+    return {
+      jobPostingInfo: {
+        location: 'WI Green Bay',
+        additionalLocations: ['MN Minneapolis', 'NE Omaha', 'WI Milwaukee', 'IL Chicago', 'WI Stevens Point'],
+      },
+    };
+  }));
+  if (enrichRequests === 1 && enrichRequestedUrl === 'https://associatedbank.wd1.myworkdayjobs.com/wday/cxs/associatedbank/external_careers/job/WI-Green-Bay/Financial-Crimes-Model-Risk-Manager---Emerging-Threats_JR105836') {
+    pass('workday.enrichLocation() fetches the CXS detail endpoint derived from job.url');
+  } else {
+    fail(`enrichLocation detail request: requests=${enrichRequests}, url=${JSON.stringify(enrichRequestedUrl)}`);
+  }
+  if (rollupJob.location === 'WI Green Bay; MN Minneapolis; NE Omaha; WI Milwaukee; IL Chicago; WI Stevens Point'
+      && rollupJob.location.includes('IL Chicago')) {
+    pass('workday.enrichLocation() replaces the "N Locations" placeholder with the real joined list, including Chicago');
+  } else {
+    fail(`enrichLocation result location = ${JSON.stringify(rollupJob.location)}`);
+  }
+
+  // enrichLocation — a job that already has a real (non-placeholder) single
+  // location must NOT trigger a detail-page fetch at all.
+  const singleLocJob = {
+    title: 'Software Engineer',
+    url: 'https://acme.wd12.myworkdayjobs.com/acme-jobs/job/Austin-TX/Software-Engineer_JR999',
+    company: 'Acme',
+    location: 'Austin, TX',
+  };
+  let singleLocRequests = 0;
+  await workday.enrichLocation(singleLocJob, mkWorkdayCtx(async () => {
+    singleLocRequests++;
+    return { jobPostingInfo: { location: 'Austin, TX', additionalLocations: [] } };
+  }));
+  if (singleLocRequests === 0 && singleLocJob.location === 'Austin, TX') {
+    pass('workday.enrichLocation() no-ops (no detail fetch) for a job that already has a real location');
+  } else {
+    fail(`enrichLocation should skip a real location: requests=${singleLocRequests}, location=${JSON.stringify(singleLocJob.location)}`);
+  }
+
+  // enrichLocation — a detail-page failure leaves the placeholder location
+  // unchanged (the caller's try/catch policy; this pins that a rejection
+  // propagates rather than being silently swallowed inside the provider).
+  const failJob = { title: 'X', url: 'https://acme.wd12.myworkdayjobs.com/acme-jobs/job/Multi/X_JR1', location: '3 Locations' };
+  let enrichThrew = false;
+  const failLog = await captureConsoleErrors(async () => {
+    try {
+      const err = new Error('forbidden');
+      err.status = 403;
+      await workday.enrichLocation(failJob, mkWorkdayCtx(async () => { throw err; }));
+    } catch {
+      enrichThrew = true;
+    }
+  });
+  if (!enrichThrew && failJob.location === '3 Locations' && failJob.locationUnresolved === true
+      && failLog.errors.some((line) => line.includes('status 403'))) {
+    pass('workday.enrichLocation() logs the status, flags the posting unresolved, and leaves the placeholder unchanged');
+  } else {
+    fail(`enrichLocation failure handling: threw=${enrichThrew}, location=${JSON.stringify(failJob.location)}, flag=${failJob.locationUnresolved}, log=${JSON.stringify(failLog.errors)}`);
+  }
+
+  // A multi-location posting that is already flagged costs no second request.
+  let flaggedRequests = 0;
+  await workday.enrichLocation({ ...failJob, locationUnresolved: true }, mkWorkdayCtx(async () => { flaggedRequests++; return {}; }));
+  if (flaggedRequests === 0) pass('workday.enrichLocation() spends no extra request on an already-unresolved posting');
+  else fail(`enrichLocation re-fetched an unresolved posting: ${flaggedRequests}`);
+
+  // enrichLocation — a job.url that doesn't match the Workday CXS shape (e.g.
+  // a malformed or non-Workday URL) must no-op rather than throw.
+  const badUrlJob = { title: 'Y', url: 'not-a-url', location: '2 Locations' };
+  let badUrlThrew = false;
+  try {
+    await workday.enrichLocation(badUrlJob, mkWorkdayCtx(async () => { throw new Error('should not be called'); }));
+  } catch {
+    badUrlThrew = true;
+  }
+  if (!badUrlThrew && badUrlJob.location === '2 Locations') {
+    pass('workday.enrichLocation() no-ops on an unresolvable job.url instead of throwing');
+  } else {
+    fail(`enrichLocation bad-url handling: threw=${badUrlThrew}, location=${JSON.stringify(badUrlJob.location)}`);
+  }
+
+  // Per-tenant retry budget: a tenant that keeps answering 429 is skipped for
+  // the run once its backoff budget is spent, with one warning, and later
+  // calls for it make no requests.
+  {
+    workdayModule.resetWorkdayRetryBudgets();
+    const budgetEntry = { name: 'BudgetCo', careers_url: 'https://budgetco.wd5.myworkdayjobs.com/careers' };
+    let budgetCalls = 0;
+    const slept = [];
+    const always429 = async () => { budgetCalls++; const err = new Error('HTTP 429'); err.status = 429; err.retryAfter = '60'; throw err; };
+    const ctxBudget = mkWorkdayCtx(always429, { sleep: async (ms) => { slept.push(ms); } });
+    const { errors } = await captureConsoleErrors(async () => {
+      for (let i = 0; i < 3; i++) {
+        try { await workday.fetch(budgetEntry, ctxBudget); } catch { /* terminal failure is fine */ }
+      }
+    });
+    const spent = slept.reduce((a, b) => a + b, 0);
+    const callsAfterFirst = budgetCalls;
+    if (spent <= workdayModule.WORKDAY_TENANT_RETRY_BUDGET_MS && spent > 0) pass('workday retry backoff stays within the per-tenant budget');
+    else fail(`workday retry budget: slept ${spent} ms, budget ${workdayModule.WORKDAY_TENANT_RETRY_BUDGET_MS}`);
+    if (errors.filter(w => /budgetco\.wd5\.myworkdayjobs\.com skipped for the rest of this run/.test(w)).length === 1) {
+      pass('workday logs one skip warning when a tenant exhausts its retry budget');
+    } else {
+      fail(`workday skip warning: ${JSON.stringify(errors)}`);
+    }
+    try { await workday.fetch(budgetEntry, ctxBudget); } catch { /* skipped tenant */ }
+    if (budgetCalls === callsAfterFirst) pass('workday makes no further requests to a tenant skipped for the run');
+    else fail(`workday skipped tenant still fetched: ${budgetCalls - callsAfterFirst} extra calls`);
+    workdayModule.resetWorkdayRetryBudgets();
   }
 
 } catch (e) {

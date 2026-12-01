@@ -52,7 +52,7 @@ test("a readable scan history still attaches the close day", async () => {
   const fixture = useRoot();
   try {
     mkdirSync(join(fixture.root, "data"));
-    const line = `https://jobs.example.com/role${"\t".repeat(15)}2026-10-03\n`;
+    const line = `https://jobs.example.com/role${"\t".repeat(29)}2026-10-03\n`;
     writeFileSync(join(fixture.root, "data", "scan-history.tsv"), line);
     const out = await withCloseDates(apps);
     assert.equal(out[0].closesAt, "2026-10-03");

@@ -19,7 +19,6 @@ import { cvUploadName } from "./upload-name.mjs";
  * path or null.
  */
 export async function resolveTailoredCv(company?: string, applicationNumber?: string): Promise<string | null> {
-  const root = careerOpsRoot();
   if (applicationNumber?.trim()) {
     const id = applicationNumber.trim();
     const app = findApplication(id);
@@ -32,7 +31,7 @@ export async function resolveTailoredCv(company?: string, applicationNumber?: st
 
   const c = (company ?? "").trim();
   if (!c) return null;
-  const dir = path.join(root, "output");
+  const dir = path.join(careerOpsRoot(), "output");
   let files: string[];
   try {
     files = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".pdf"));

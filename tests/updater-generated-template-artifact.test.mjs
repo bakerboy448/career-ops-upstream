@@ -45,6 +45,7 @@ console.log('\n🧪 Testing generated-template-artifact carve-out (#3636)...');
     'templates/cv-template.executive.html',
     'templates/cv-template.jake.html',
     'templates/cv-template.leadership.html',
+    'templates/cv-template.ic.html',
     'templates/cv-template.tex',
     'templates/cover-letter-template.html',
     'templates/resume-template.html',

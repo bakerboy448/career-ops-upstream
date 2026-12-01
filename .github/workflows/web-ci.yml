@@ -6,6 +6,7 @@ name: Web CI
 # release-please component.
 on:
   pull_request:
+    branches: [main]
     paths:
       - 'web/**'
       - '.github/workflows/web-ci.yml'
@@ -18,10 +19,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   web:
     name: web typecheck + build
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, career-ops]
     defaults:
       run:
         working-directory: web
@@ -33,8 +38,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
       # The doctor parity test runs the real core doctor.mjs, which imports the
       # core's own dependencies (js-yaml, dotenv). Installed the same way as
       # test.yml: no lockfile at the root, and no browser download.
@@ -53,10 +56,11 @@ jobs:
       # The tests/lib/*.browser.test.mjs suites skip in `npm test` above: each
       # needs a running server's URL in an env var (#5764). This starts the
       # build above once per suite on disposable data and runs it there, where a
-      # skip is a failure. They launch Google Chrome (`channel: "chrome"`), which
-      # the ubuntu-latest image ships; checked first, so a runner image without
-      # it fails here by name rather than in twelve launch errors.
+      # skip is a failure. They ask for Google Chrome (`channel: "chrome"`); the fork
+      # runner has none, so a preload swaps in Playwright's own Chromium.
       - name: Browser suites against the built app
+        env:
+          CAREER_OPS_BUNDLED_CHROMIUM: "1"
         run: |
-          google-chrome --version
+          npx playwright-core install chromium
           npm run test:browser

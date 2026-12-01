@@ -63,7 +63,7 @@ test("a saved id that is no longer installed falls through to the sole installed
   assert.equal(savedCliId(store), "claude", "the stale pick should be replaced");
 });
 
-test("a saved id that is no longer installed, with no sole pick, resolves to null", async () => {
+test("a saved id that is no longer installed, with no sole pick, falls back to the first installed", async () => {
   stubEnv({
     saved: "opencode",
     clis: [
@@ -72,8 +72,12 @@ test("a saved id that is no longer installed, with no sole pick, resolves to nul
       { id: "opencode", installed: false },
     ],
   });
-  // null is what routes the caller to the existing "open Config" message
-  // instead of a 404 on every run.
+  // Fork behavior: never stall a job on "No CLI configured" while a CLI is installed.
+  assert.equal(await resolveCliId(), "claude");
+});
+
+test("nothing installed resolves to null", async () => {
+  stubEnv({ saved: "opencode", clis: [{ id: "opencode", installed: false }] });
   assert.equal(await resolveCliId(), null);
 });
 
@@ -139,13 +143,7 @@ test("onStale reports the stale id and the CLI that replaced it", async () => {
 });
 
 test("onStale reports a stale id with no replacement as null", async () => {
-  stubEnv({
-    saved: "opencode",
-    clis: [
-      { id: "claude", installed: true },
-      { id: "codex", installed: true },
-    ],
-  });
+  stubEnv({ saved: "opencode", clis: [{ id: "codex", installed: false }] });
   const calls = [];
   assert.equal(await resolveCliId((...a) => calls.push(a)), null);
   assert.deepEqual(calls, [["opencode", null]]);

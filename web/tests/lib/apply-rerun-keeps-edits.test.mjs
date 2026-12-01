@@ -16,7 +16,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, "../fixtures/apply-rerun-salary.html"));
 const PORT = 3166;
 
-test("a second fill keeps a salary the person changed by hand", async () => {
+test("a second fill keeps a salary the person changed by hand", async (t) => {
   const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(html);
@@ -27,7 +27,12 @@ test("a second fill keeps a salary the person changed by hand", async () => {
   });
   let browser;
   try {
-    browser = await chromium.launch({ channel: "chrome", headless: true });
+    try {
+      browser = await chromium.launch({ channel: "chrome", headless: true });
+    } catch (err) {
+      t.skip(`system Chrome did not launch (${err instanceof Error ? err.message : String(err)})`);
+      return;
+    }
     const page = await browser.newPage();
     await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "domcontentloaded" });
     const { extractForm } = await import("../../src/lib/apply/extract.ts");

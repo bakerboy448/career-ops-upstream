@@ -15,7 +15,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { load } from 'js-yaml';
 import { ROOT } from './helpers.mjs';
@@ -90,6 +90,8 @@ test('every checkout keeps the token out of .git/config unless its job pushes', 
 test('an exempted workflow still pushes, so the exemption is still earned', () => {
   for (const [name, why] of PUSHES) {
     const file = `.github/workflows/${name}`;
+    // The fork deletes some upstream pushers (readme-badges, hired-wall).
+    if (!existsSync(join(ROOT, file))) continue;
     // Only the executable steps count. Matching the file as text let a comment
     // that merely mentions `git push` keep an exemption alive, which is exactly
     // the drift this second test exists to catch.

@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import * as yaml from "js-yaml";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
+import * as yaml from "js-yaml";
 import { withFollowupsLock, FollowupsBusyError } from "@/lib/core/followups-lock";
 import { followupsEnabledFromProfile } from "@/lib/followups-setting.mjs";
 

@@ -1,0 +1,33 @@
+name: Upstream drift
+
+# Fails when main is more than 150 commits behind santifer/career-ops or
+# carries a merge commit that upstream lacks. upstream-rebase.yml rebases
+# daily; upstream adds about 50 commits a day, so 150 means it missed ~3 days.
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    runs-on: [self-hosted, Linux, X64, hetzner]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check drift against upstream
+        run: |
+          git fetch --no-tags https://github.com/santifer/career-ops.git main
+          upstream=$(git rev-parse FETCH_HEAD)
+          behind=$(git rev-list --count "HEAD..$upstream")
+          merges=$(git rev-list --merges --count "$upstream..HEAD")
+          echo "behind=$behind merges_ahead=$merges"
+          fail=0
+          if [ "$behind" -gt 150 ]; then echo "::error::main is $behind commits behind upstream (limit 150)"; fail=1; fi
+          if [ "$merges" -gt 0 ]; then echo "::error::$merges merge commit(s) ahead of upstream"; fail=1; fi
+          exit $fail

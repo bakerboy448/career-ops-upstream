@@ -3782,7 +3782,7 @@ export function verifyFacts(targetText, {
   sourcePaths = DEFAULT_SOURCES,
   planTexts = [],
   configPath = DEFAULT_CONFIG,
-  cwd = process.cwd(),
+  cwd = getCareerOpsRoot(),
   evidence = false,
 } = {}) {
   // Per file, before the join: stripMarkup keeps only the body of a LaTeX
