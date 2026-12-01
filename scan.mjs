@@ -77,7 +77,7 @@ import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
+import { compileKeyword, compileNegativeKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter, foldTitle, foldContentText, compileContentTraits } from './title-keywords.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -91,6 +91,11 @@ import { canonicalJobKey, normalizeUrl, LANGUAGE_PARAMS, languageSubtag, promote
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { robotsAllows } from './robots-check.mjs';
+import { deriveSeniority, deriveWorkMode, salaryCells, payCellsForOffer } from './lib/offer-fields.mjs';
+import { canonicalOfferLocation, normalizeLocation, metroOfLocation } from './lib/location-normalize.mjs';
+import { canonicalCompany } from './lib/company-canon.mjs';
+import { deriveTitleLevel } from './lib/title-level.mjs';
+import { saveJdText } from './lib/jd-store.mjs';
 import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
 
@@ -858,6 +863,10 @@ export function buildLocationFilter(locationFilter) {
     // every out-of-region posting through (#3276).
     if (lower === '' && hint === '') return !strict;
     const matches = (m) => (lower !== '' && m(lower, original)) || (hint !== '' && m(hint, undefined, lower));
+    // A suburb counts as its metro for the allow tiers only ("Evanston, IL" passes
+    // allow: ["Chicago"]); block tiers never read the metro, so it cannot reject.
+    const metro = lower !== '' ? metroOfLocation(normalizeLocation(location).location).toLowerCase() : '';
+    const matchesAllow = (m) => matches(m) || (metro !== '' && m(metro));
     // `block_hard` is the ONE tier always_allow cannot override. It exists because
     // a European city name can be a whole word inside a non-European location, so
     // word-boundary matching (#2087) does not catch it and always_allow's
@@ -876,10 +885,10 @@ export function buildLocationFilter(locationFilter) {
     // always_allow still wins over block, and may be satisfied by either field:
     // a genuinely US role whose display string says "United States" is never
     // rejected because of what its URL happens to contain.
-    if (alwaysAllow.length > 0 && alwaysAllow.some(matches)) return true;
+    if (alwaysAllow.length > 0 && alwaysAllow.some(matchesAllow)) return true;
     if (block.length > 0 && block.some(matches)) return false;
     if (allow.length === 0) return true;
-    const allowHits = allow.filter(matches);
+    const allowHits = allow.filter(matchesAllow);
     if (allowHits.some(m => !genericRemoteAllow.has(m))) return true;
     if (allowHits.length > 0) return !outsideHome(original, hint);
     if (!strict && countryOnlyAllow && WORLDWIDE_LOCATION_LABELS.has(lower)) return true;
@@ -2114,6 +2123,7 @@ const PERMANENT_SCAN_HISTORY_STATUSES = new Set([
  * elapsed.
  */
 const RECHECKABLE_SCAN_HISTORY_STATUSES = new Set(['added', 'skipped_expired', 'skipped_dup']);
+const DEFAULT_EXPIRED_RECHECK_DAYS = 7;
 
 /**
  * The offers not yet recorded under `status`, one per URL.
@@ -2171,10 +2181,13 @@ export function shouldDedupScanHistoryRow({ firstSeen, status = 'added' }, { rec
     return today < cooldownUntil;
   }
   if (!RECHECKABLE_SCAN_HISTORY_STATUSES.has(status)) return true;
-  if (recheckAfterDays == null) return true;
+  // A false skipped_expired must not hide a live posting forever: without a
+  // configured window, expired rows are released after a short default.
+  const windowDays = recheckAfterDays ?? (status === 'skipped_expired' ? DEFAULT_EXPIRED_RECHECK_DAYS : null);
+  if (windowDays == null) return true;
   const ageDays = daysBetweenIsoDates(firstSeen, today);
   if (ageDays == null) return true;
-  return ageDays < recheckAfterDays;
+  return ageDays < windowDays;
 }
 
 /**
@@ -3307,7 +3320,7 @@ export function normalizeLocationForDedup(location) {
  * @returns {string} Stable dedupe key: `company::role`, or `company::role@@places`.
  */
 export function companyRoleDedupKey(company, role, canonicalize = defaultCompanyNormalizer, location = undefined) {
-  const base = `${companyStemForDedup(canonicalize(company))}::${normalizeRoleForDedup(role)}`;
+  const base = `${companyStemForDedup(canonicalCompany(canonicalize(company)))}::${normalizeRoleForDedup(role)}`;
   const places = normalizeLocationForDedup(location);
   // `@@` and not a third `::`: normalizeTextKey strips punctuation, so neither
   // the role nor the location component can ever contain the separator, and a
@@ -3936,7 +3949,7 @@ export function formatPipelineOffer(offer) {
   // No safe http(s) URL, no row: an offer the board could not describe as a
   // posting must not become a line the pipeline mode then tries to evaluate.
   if (!url) return '';
-  const company = sanitizeMarkdownField(offer.company);
+  const company = sanitizeMarkdownField(canonicalCompany(offer.company));
   const title = sanitizeMarkdownField(offer.title);
   // Optional trailing columns, each sanitized like every other field:
   //   4th = location, 5th = compensation.
@@ -3945,7 +3958,7 @@ export function formatPipelineOffer(offer) {
   // spurious column. The columns are positional, so a present compensation
   // forces the (possibly empty) location cell to keep comp in column 5.
   // loadSeenUrls dedups on the URL and ignores trailing columns (backward-compatible).
-  const location = typeof offer.location === 'string' ? sanitizeMarkdownField(offer.location) : '';
+  const location = typeof offer.location === 'string' ? sanitizeMarkdownField(normalizeLocation(offer.location).location) : '';
   const compensation = formatCompensation(offer.salary);
   const base = `- [ ] ${url} | ${company} | ${title}`;
   let line = base;
@@ -3980,14 +3993,15 @@ function postedAtIsoDate(postedAt) {
   return new Date(postedAt).toISOString().slice(0, 10);
 }
 export function formatScanHistoryRow(offer, date, status = 'added') {
+  const place = canonicalOfferLocation(offer);
   const record = {
     url: offerPostingUrl(offer),
     first_seen: date,
     portal: offer.source,
     title: offer.title,
-    company: offer.company,
+    company: canonicalCompany(offer.company),
     status,
-    location: offer.location || '',
+    location: place.location,
     // JD-content fingerprint (#1597): 16 hex chars when the provider's list
     // API shipped a usable description, '' otherwise. Lets later scans flag
     // the same body re-posted under a different company (agency cross-listing)
@@ -4005,7 +4019,7 @@ export function formatScanHistoryRow(offer, date, status = 'added') {
     // "Acme, Inc." and "ACME  Inc" all key to `acme`. Stored at write time so
     // repost/name-matching never has to route through executing a script, and
     // the raw display `company` stays faithful to what the provider returned.
-    normalized_company: normalizeCompanyName(offer.company || ''),
+    normalized_company: normalizeCompanyName(canonicalCompany(offer.company) || ''),
     // Requisition id and posting language, as the provider reported them
     // (Job.requisitionId / Job.language); '' when it didn't. They let
     // company+role dedup tell apart two same-titled postings with different
@@ -4017,9 +4031,16 @@ export function formatScanHistoryRow(offer, date, status = 'added') {
     // Job.employmentType, normalized again so a local parser's raw label
     // ("Contractor") is stored the way a provider's is; '' when unknown.
     employment_type: normalizeEmploymentType(offer.employmentType) ?? '',
-    // Data-root-relative path of the posting text --save-jd saved or found
-    // under jds/; '' when there is none.
+    // Pay range, work mode and seniority (lib/offer-fields.mjs): derived from
+    // the provider's own Job fields, '' when the source does not say. jd_file
+    // is the jds/ capture of the posting text, set only for added offers whose
+    // provider shipped a description.
+    ...payCellsForOffer(offer),
+    remote: place.workMode,
+    seniority: deriveSeniority(offer.title),
     jd_file: typeof offer.jdFile === 'string' ? offer.jdFile : '',
+    metro: place.metro,
+    title_level: deriveTitleLevel(offer.title),
   };
   return SCAN_HISTORY_COLUMNS.map((name) => sanitizeTsvField(record[name])).join('\t');
 }
@@ -4487,6 +4508,45 @@ export async function appendToPipeline(offers, {
     atomicWriteFile(pipelinePath, text);
     return rows.length;
   });
+}
+
+/**
+ * Save each added offer's JD text (when the provider shipped one) to jds/ and
+ * set offer.jdFile to the capture's name. A failed write never fails the scan:
+ * the offer is still added, just without a capture.
+ */
+export function captureJdTexts(offers, date, jdsDir = path.join(DATA_ROOT, 'jds')) {
+  let saved = 0;
+  for (const offer of offers) {
+    if (typeof offer.description !== 'string' || offer.description.trim() === '') continue;
+    try {
+      const result = saveJdText({
+        jdsDir,
+        url: offer.url,
+        text: offer.description,
+        date,
+        fields: {
+          company: offer.company,
+          title: offer.title,
+          posted_at: postedAtIsoDate(offer.postedAt),
+          location: canonicalOfferLocation(offer).location,
+          metro: canonicalOfferLocation(offer).metro,
+          remote: canonicalOfferLocation(offer).workMode,
+          seniority: deriveSeniority(offer.title),
+          title_level: deriveTitleLevel(offer.title),
+          ...payCellsForOffer(offer),
+          source: offer.source,
+        },
+      });
+      if (result.filename) {
+        offer.jdFile = `jds/${result.filename}`;
+        if (result.status === 'saved') saved += 1;
+      }
+    } catch (err) {
+      console.warn(`jd capture failed for ${offer.url}: ${err?.message || err}`);
+    }
+  }
+  return saved;
 }
 
 // data/scan-history.tsv has exactly the same set of concurrent writers as
@@ -5159,11 +5219,13 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
 
   // Two permanent buckets, one observational, one transient passthrough:
   //   verified  → active pages, transient nav errors and a still-empty page
-  //               (empty_page)
+  //               (empty_page, usually a slow render of a live posting)
   //   expired   → classifier-confirmed dead postings (HTTP 4xx, redirect markers,
   //               body patterns, listing pages)
   //   dropped   → page loaded but classifier saw no Apply control, including a
-  //               page too short to read (insufficient_content). --verify is an
+  //               page too short to read (insufficient_content) or a document
+  //               the server sent empty (empty_document), or a host with no
+  //               address on any resolver (dns_no_addresses). --verify is an
   //               opt-in stricter filter; keeping these defeats the purpose. Not
   //               proof the posting is closed, so the row never pins the URL and
   //               the next --verify scan loads the page again (#4832).
@@ -5222,7 +5284,7 @@ export async function verifyOffers(offers, { headedFallback = false, throttleBas
         // with a precise status, dedup-blocking them on subsequent scans.
         invalid.push({ ...offer, code, reason });
         console.log(`  ⛔ invalid   ${offer.company} | ${offer.title} (${reason})`);
-      } else if (result === 'uncertain' && (code === 'no_apply_control' || code === 'insufficient_content')) {
+      } else if (result === 'uncertain' && (code === 'no_apply_control' || code === 'insufficient_content' || code === 'empty_document' || code === 'dns_no_addresses')) {
         // Page loaded but classifier could not find an Apply control (or too
         // little text to hold one: insufficient_content). Drop from
         // pipeline and record in scan-history for visibility only: the row does
@@ -5971,6 +6033,11 @@ async function main() {
     // postings on later pages go unfetched. Documented in modes/scan.md; the
     // fix belongs in workday.mjs, where closing it costs the optimisation on
     // every tenant that mixes.
+    // titleFilterPositive: threaded through so providers/workday.mjs can search
+    // the tenant's CXS API server-side per title_filter.positive term instead
+    // of paginating the whole tenant then filtering locally (operator directive
+    // 2026-08-30) — see resolveSearchTerms() there. Every other provider
+    // ignores this field; it's a no-op for them.
     const ctx = {
       ...makeHttpCtx({
         onRequest: () => { observation.requests++; },
@@ -5992,7 +6059,9 @@ async function main() {
       // posting (Workday's multi-location detail GETs) and can skip postings
       // the title filter below will drop. Absent when this company's filter_on
       // leaves the title out, since then no title is dropped.
-      ...(normalizeFilterOn(company.filter_on).includes('title') ? { titleWanted: (title) => resolveEntryTitleGate(company).titleGate(title) === 'match' } : {}),
+      ...(normalizeFilterOn(company.filter_on).includes('title') && company.score_all !== true ? { titleWanted: (title) => resolveEntryTitleGate(company).titleGate(title) === 'match' } : {}),
+      titleFilterPositive: Array.isArray(config.title_filter?.positive) ? config.title_filter.positive : undefined,
+      workdaySearchTerms: Array.isArray(config.workday_search_terms) ? config.workday_search_terms : undefined,
       idCache: idCaches.forProvider(provider.id),
     };
     applyEntryResponseCap(ctx, company);
@@ -6137,9 +6206,11 @@ async function main() {
         let titleMissed = false;
         for (const field of declaredFields) {
           if (field === 'title') {
-            const verdict = companyTitleGate(job.title);
-            if (verdict === 'rescue') { titleMissed = true; continue; }
-            if (verdict === 'reject') { failedField = field; break; }
+            if (company.score_all !== true) {
+              const verdict = companyTitleGate(job.title);
+              if (verdict === 'rescue') { titleMissed = true; continue; }
+              if (verdict === 'reject') { failedField = field; break; }
+            }
           } else {
             const value = declaredFieldValue(job, field);
             if (isFieldAbsent(value)) sawAbsentField = true;
@@ -6162,6 +6233,16 @@ async function main() {
           totalFilteredTier++;
           st.other++;
           continue;
+        }
+        // Workday's search endpoint rolls up a multi-location requisition into
+        // a bare count string ("6 Locations") instead of naming the cities, so
+        // locationFilter below can never match a keyword against it.
+        // enrichLocation (workday.mjs) fetches the detail page to recover the
+        // real list, and no-ops immediately for any job that already has a
+        // real location — safe to call unconditionally here.
+        // A title miss kept for the content check gets no detail request (#6020).
+        if (provider.enrichLocation && !titleMissed) {
+          try { await provider.enrichLocation(job, ctx); } catch { /* location unchanged */ }
         }
         // job.title is passed so a role whose remoteness is stated in the title
         // ("Program Manager - Remote") isn't rejected for a city-only location.
@@ -6261,7 +6342,7 @@ async function main() {
         const key = company.aggregator === true || !canonicalizeCompany(job.company)
           ? null
           : (dedupIncludeLocation
-            ? companyRoleDedupKey(job.company, job.title, canonicalizeCompany, job.location)
+            ? companyRoleDedupKey(job.company, job.title, canonicalizeCompany, normalizeLocation(job.location).location)
             : baseKey);
         const requisition = requisitionIdsForDedup({ url: job.url, text: job.title, requisitionId: job.requisitionId });
         if (!newLanguageVersion && matchesSeenCompanyRole({ key, baseKey, seen: seenCompanyRoles,
@@ -6507,6 +6588,8 @@ async function main() {
   // 6. Write results
   let pipelined = 0;
   if (!dryRun && verifiedOffers.length > 0) {
+    const jdsSaved = captureJdTexts(verifiedOffers, date);
+    if (jdsSaved > 0) console.log(`JD captures saved:    ${jdsSaved} (jds/)`);
     pipelined = await appendToPipeline(verifiedOffers);
     if (saveJd) {
       const jd = saveScanJds(verifiedOffers, date, path.join(DATA_ROOT, 'jds'));

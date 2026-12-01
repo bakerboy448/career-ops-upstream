@@ -1,0 +1,89 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CURRENT_HEADER, migrateScanHistory } from '../migrate-scan-history.mjs';
+import { SCAN_HISTORY_COLUMNS, parseScanHistoryLine } from '../lib/scan-history-columns.mjs';
+
+const CLI = fileURLToPath(new URL('../migrate-scan-history.mjs', import.meta.url));
+const OLD_HEADER = SCAN_HISTORY_COLUMNS.slice(0, 12).join('\t');
+const ROW_A = 'https://a.example/1\t2026-08-23\tgreenhouse-api\tSenior Analyst\tAcme\tadded\tRemote - USA\tabc\t2026-08-06\t\t\tacme';
+const ROW_B = 'https://b.example/2\t2026-08-24\tlever\tJunior Teller\tBank\tskipped_title\tChicago, IL\t\t\t\t\tbank';
+const OLD = `${OLD_HEADER}\n${ROW_A}\n${ROW_B}\n`;
+
+test('default migration rewrites the header and leaves every row byte-identical', () => {
+  const r = migrateScanHistory(OLD);
+  assert.equal(r.headerMigrated, true);
+  assert.equal(r.changed, true);
+  assert.equal(r.text, `${CURRENT_HEADER}\n${ROW_A}\n${ROW_B}\n`);
+  assert.equal(r.backfilledRows, 0);
+});
+
+test('migration is idempotent', () => {
+  const once = migrateScanHistory(OLD, { backfill: true });
+  const twice = migrateScanHistory(once.text, { backfill: true });
+  assert.equal(twice.changed, false);
+  assert.equal(twice.text, once.text);
+});
+
+test('backfill pads rows and derives remote and seniority without touching existing cells', () => {
+  const r = migrateScanHistory(OLD, { backfill: true });
+  const [, a, b] = r.text.trimEnd().split('\n');
+  assert.equal(a.split('\t').length, SCAN_HISTORY_COLUMNS.length);
+  const ra = parseScanHistoryLine(a);
+  assert.equal(ra.remote, 'remote');
+  assert.equal(ra.seniority, 'senior');
+  assert.equal(ra.url, 'https://a.example/1');
+  assert.equal(ra.fingerprint, 'abc');
+  assert.equal(ra.salary_min, '');
+  assert.equal(ra.jd_file, '');
+  const rb = parseScanHistoryLine(b);
+  assert.equal(rb.remote, '');
+  assert.equal(rb.seniority, 'entry');
+  assert.equal(r.backfilledRows, 2);
+
+  const full = ROW_A.split('\t');
+  while (full.length < SCAN_HISTORY_COLUMNS.length) full.push('');
+  full[SCAN_HISTORY_COLUMNS.indexOf('remote')] = 'hybrid';
+  const keep = migrateScanHistory(`${CURRENT_HEADER}\n${full.join('\t')}\n`, { backfill: true });
+  assert.equal(parseScanHistoryLine(keep.text.split('\n')[1]).remote, 'hybrid', 'an existing value is never overwritten');
+  assert.equal(parseScanHistoryLine(keep.text.split('\n')[1]).seniority, 'senior', 'an empty sibling cell is still filled');
+});
+
+test('a file without a header, or an empty one, is refused untouched', () => {
+  const headerless = `${ROW_A}\n${ROW_B}\n`;
+  const r = migrateScanHistory(headerless, { backfill: true });
+  assert.equal(r.refused, 'first line is not a header');
+  assert.equal(r.text, headerless);
+  assert.equal(migrateScanHistory('').refused, 'empty file');
+});
+
+test('CRLF input is normalized to LF', () => {
+  const r = migrateScanHistory(OLD.replace(/\n/g, '\r\n'));
+  assert.ok(!r.text.includes('\r'));
+});
+
+test('CLI: dry run writes nothing; --apply writes the file and a .bak', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-migrate-hist-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const file = join(dir, 'scan-history.tsv');
+  writeFileSync(file, OLD);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CAREER_OPS_')));
+  const run = (args) => spawnSync(process.execPath, [CLI, '--file', file, ...args], { cwd: dir, env: { ...env, CAREER_OPS_ROOT: dir }, encoding: 'utf8', timeout: 30_000 });
+
+  const dry = run([]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /dry run/);
+  assert.equal(readFileSync(file, 'utf8'), OLD);
+  assert.equal(existsSync(`${file}.bak`), false);
+
+  const applied = run(['--apply', '--backfill']);
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.equal(readFileSync(`${file}.bak`, 'utf8'), OLD);
+  const after = readFileSync(file, 'utf8');
+  assert.equal(after.split('\n')[0], CURRENT_HEADER);
+  assert.match(run([]).stdout, /Already on the current layout/);
+});

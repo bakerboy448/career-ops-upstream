@@ -1,7 +1,8 @@
 // scan.mjs --save-jd: the description a provider already returned is saved to
 // jds/ under the capture-jd.mjs name, so findCaptureForUrl() and
 // auto-pipeline Step 0 find it by URL without opening the posting again.
-// scan-history records the path in its last column, jd_file.
+// scan-history records the path in its jd_file column (col 21 in the fork's
+// layout, which the T16 scan-history.tsv files already use).
 //
 // Run:  node --test tests/scan-save-jd.test.mjs
 
@@ -92,8 +93,8 @@ test('a symlink at the capture path is refused', (t) => {
   assert.equal(readFileSync(outside, 'utf8'), 'keep me');
 });
 
-test('scan-history carries jd_file as its last column', () => {
-  assert.equal(SCAN_HISTORY_COLUMNS.at(-1), 'jd_file');
+test('scan-history carries a jd_file column', () => {
+  assert.equal(SCAN_HISTORY_COLUMNS.filter((c) => c === 'jd_file').length, 1);
   const withFile = parseScanHistoryLine(formatScanHistoryRow({ ...offer(), jdFile: 'jds/x.md' }, DATE));
   assert.equal(withFile.jd_file, 'jds/x.md');
   const line = formatScanHistoryRow(offer(), DATE);
