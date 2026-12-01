@@ -23,7 +23,7 @@ type StatsMetrics = {
   qualityTiers: { label: string; count: number; pct: number }[];
   qualityBarPct: number;
   seniorityMix: { label: string; count: number; pct: number }[];
-  pay: { count: number; postedCount: number; estimatedCount: number; avgPayMax: number; medianPayMax: number; maxPayMax: number };
+  pay: { count: number; postedCount: number; avgPayMax: number; medianPayMax: number; maxPayMax: number };
   payHistogram: { label: string; count: number; pct: number }[];
 };
 
@@ -173,10 +173,10 @@ export function StatsPanel({ metrics, insights }: { metrics: StatsMetrics; insig
             <PayStat label="Median" value={money(metrics.pay.medianPayMax)} />
             <PayStat label="Peak" value={money(metrics.pay.maxPayMax)} />
             <PayStat label="Data points" value={metrics.pay.count} />
-            <PayStat label="Posted / est." value={`${metrics.pay.postedCount} / ${metrics.pay.estimatedCount}`} />
+            <PayStat label="Posted" value={`${metrics.pay.postedCount}`} />
           </div>
           <div className="mt-6 border-t border-border pt-5"><p className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">Salary band distribution</p><div className="mt-4 space-y-3">{metrics.payHistogram.map((row, index) => <BarRow key={row.label} label={row.label} count={row.count} pct={row.pct} widthPct={row.pct} tone={BAR_TONES[index]} />)}</div></div>
-        </> : <EmptyData label="No USD compensation data" detail="Pay appears when tracker notes contain a USD-denominated posted or estimated range." />}
+        </> : <EmptyData label="No USD compensation data" detail="Pay appears only when tracker notes carry a USD range marked as posted. Pay is never estimated." />}
       </Panel>
     </div>
   );

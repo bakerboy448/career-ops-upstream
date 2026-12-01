@@ -187,11 +187,13 @@ Public salary data is a signal, not a promise. Before interpreting compensation,
 
 If the brand differs from the legal employer or posting entity, classify the **actual contract / hiring entity** first and mention the brand relationship separately. If the company type is uncertain, mark it as `Unknown` and default compensation reliability to the conservative canonical tier: `Low`.
 
+**Posted ranges come first (pay-transparency).** Pay-transparency laws (CO, CA, WA, NY, IL, MN, MD, NJ, VT, MA, HI, DC and others) require a posted range, so most US postings carry one. A range the posting states (in the JD text or an ATS pay field) is the primary salary figure: label it "posted (pay-transparency)", cite the posting's own text, and rate it **High** reliability. Never replace it with market data, never shrink it, and never call it unreliable because it is wide, split by location, or sits beside bonus or equity text; show the full range and say what it covers (base, total comp, OTE, hourly). Pay is only what the posting states. When the posting states no range, write "Pay: not posted" and stop: never estimate, infer or research a salary figure for the role (no Glassdoor, Levels.fyi, market or model figures), because an estimate is not pay data.
+
 **Compensation reliability tiers:**
 
 | Tier | Meaning |
 |------|---------|
-| High | Salary is stated as base or backed by structured public bands / multiple consistent sources |
+| High | The posting states a range (any pay-transparency posting), or salary is backed by structured public bands / multiple consistent sources |
 | Medium | Range is plausible but components are not fully separated |
 | Low | Public number likely includes variable, attendance, commission, subsidy, or "up to" components |
 | Unknown | No usable salary data |

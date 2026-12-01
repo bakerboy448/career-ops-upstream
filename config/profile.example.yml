@@ -525,3 +525,39 @@ cover_letter:
 #     cross_role_bucket: "all_EM_roles"
 #     applied_to: ["Senior Software Engineer"]
 #     last_apply_date: "2026-01-01"
+
+# ── Scoring weights and comp-package constants ─────────────────────────────
+#
+# rescore.mjs, all-in-comp.mjs and shortlist.mjs read these. Every key is
+# optional: an omitted or non-numeric value keeps the built-in default shown
+# here, so an absent block scores exactly as before. Values are score points
+# added to `base_start`; the total is clamped to 0-5.
+#
+# scoring:
+#   base_start: 2.5          # neutral midpoint before any evidence
+#   apply_bar: 3.5           # score at or above which a role is PURSUE
+#   is_canadian: 0.4         # bonus for a Canadian-owned employer
+#   payments_ops: -0.4       # dock for payments-operations roles
+#   archetype: { strong: 1.0, qualified: 0.3, excluded: -1.2, none: -0.6 }
+#   seniority: { senior_or_lead: 0.3, below_floor_grind: -0.8, unknown: 0.0 }
+#   comp: { above_target: 0.2, meets_floor: 0.0, below_floor: -0.5, unknown: -0.1, no_target: 0.0 }
+#   company_type:
+#     credit_union: 0.6
+#     bank: 0.3
+#     us_bulge_bracket: -0.5
+#     consulting: -0.2
+#     vendor: -0.1
+#     enterprise: -0.4
+#     fintech: -0.7
+#     crypto: -0.9
+#     other: 0.0
+#   ic_vs_mgmt: { ic_technical: 0.3, ic: 0.0, mixed: 0.0, management: -0.8, unknown: 0.0 }
+#
+# Comp-package constants live under `compensation:` (next to `current:`):
+#
+#   compensation:
+#     current_fallback:      # used only when neither `current:` nor modes/_profile.md parses
+#       { base: 162000, bonus_pct: 24, match_pct: 6, pto_days: 24, commute_days: 3 }
+#     estimate_defaults:     # fills a role component the posting does not state
+#       { bonus_pct: 10, match_pct: 4, health: 12000, pto_days: 15, commute_monthly: 0, equity: 0 }
+#     match_baseline_pct: 6  # flag roles whose 401k match is below this

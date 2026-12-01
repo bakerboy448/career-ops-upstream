@@ -292,7 +292,6 @@ The Importance column does **not** affect the 1-5 global score — it is a prior
 ## Block D — Comp and Demand
 
 Use the bounded research budget above for:
-- Current salaries for the role (Glassdoor, Levels.fyi, Blind)
 - Company's compensation reputation
 - Demand trend for the role
 
@@ -326,10 +325,12 @@ First check whether the JD itself states a salary figure. Do not invent a salary
 - **Company type:** {category or `Unknown`} — {confidence + one evidence phrase}
 - **Compensation reliability:** Unknown — no advertised salary figure; skip component split, detailed market rows, and HR verification questions
 
+**Posted ranges come first (pay-transparency).** Pay-transparency laws (CO, CA, WA, NY, IL, MN, MD, NJ, VT, MA, HI, DC and others) require a posted range, so most US postings carry one. A range the posting states (in the JD text or an ATS pay field) is the primary salary figure: label it "posted (pay-transparency)", cite the posting's own text, and rate it **High** reliability. Never replace it with market data, never shrink it, and never call it unreliable because it is wide, split by location, or sits beside bonus or equity text; show the full range and say what it covers (base, total comp, OTE, hourly). Pay is only what the posting states. When the posting states no range, write "Pay: not posted" and stop: never estimate, infer or research a salary figure for the role (no Glassdoor, Levels.fyi, market or model figures), because an estimate is not pay data.
+
 When an advertised salary figure exists, split compensation into:
 
 - **Advertised range:** the salary shown in the JD or public sources
-- **Likely guaranteed base:** conservative estimate of fixed contract salary
+- **Likely guaranteed base:** the posted range itself when the posting labels it base; otherwise name the components it includes (never shrink a posted range)
 - **Variable / conditional cash components:** bonus, commission, allowance, attendance bonus, KPI bonus, overtime, 13th salary, sign-on, or other cash tied to conditions
 - **Expected stable cash:** what is likely recurring and reliable in cash, before tax unless local data supports a net estimate; exclude benefits
 - **Non-cash benefits:** equity, insurance, pension, meals, transport, wellness, learning budget, equipment, or other benefits that are not guaranteed cash
@@ -338,12 +339,12 @@ Add a reliability tier:
 
 | Tier | Meaning |
 |------|---------|
-| High | Salary is stated as base or backed by structured public bands / multiple consistent sources |
+| High | The posting states a range (any pay-transparency posting), or salary is backed by structured public bands / multiple consistent sources |
 | Medium | Range is plausible but components are not fully separated |
 | Low | Public number likely includes variable, attendance, commission, subsidy, or "up to" components |
 | Unknown | No usable salary data |
 
-Treat these phrases as low-reliability signals unless the fixed base is explicitly separated: "comprehensive salary", "total package", "up to", "OTE", "uncapped", "including allowances", "performance bonus included", "attendance bonus", "KPI bonus", "base + variable", "base + commission", "13th salary included", or unusually wide salary ranges.
+Treat these phrases as low-reliability signals unless the fixed base is explicitly separated: "comprehensive salary", "total package", "up to", "OTE", "uncapped", "including allowances", "performance bonus included", "attendance bonus", "KPI bonus", "base + variable", "base + commission", or "13th salary included". A posted range is never low-reliability for being wide; the range-width signal below is a note, not a downgrade.
 
 When the advertised number may be inflated, say so plainly. Example: `Advertised 5k may represent 3k base + attendance / KPI / subsidy components; verify contract base before treating it as a 5k role.`
 
@@ -358,7 +359,7 @@ Include 3-6 concrete questions tailored to the JD and company type, such as:
 - Which components are guaranteed monthly versus discretionary or target-based?
 - If equity or bonus is mentioned, what is the vesting schedule, payout history, and realistic expected value?
 
-When a salary figure exists, include a table with data and cited sources. If there is no data beyond the JD figure, state it instead of inventing. Do not present advertised compensation as real take-home pay unless the source explicitly supports that interpretation.
+When a salary figure exists, include a table with the posting's own figure and cited sources. Never add estimated, market or model salary figures for the role. Do not present advertised compensation as real take-home pay unless the source explicitly supports that interpretation.
 
 The table's **first row is always the JD's own advertised figure, verbatim** — before any researched market data:
 
@@ -366,7 +367,7 @@ The table's **first row is always the JD's own advertised figure, verbatim** —
 | Advertised (JD) | {verbatim figure or "not stated"} | JD |
 ```
 
-Never blend the advertised figure with researched estimates or replace it with them — market research rows follow below it. This same verbatim figure goes into the Machine Summary `advertised_comp` key (see the report format).
+Never add researched or estimated salary rows: pay is only what the posting states, and a role with no posted figure is "not posted". This same verbatim figure goes into the Machine Summary `advertised_comp` key (see the report format).
 
 ## Block E — Customization Plan
 
