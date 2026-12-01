@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
-import { readReport, findApplication, trackerCanDelete } from "@/lib/career-ops";
+import { readReport, findApplication, findPostingUrl, findStoredJdFor, trackerCanDelete } from "@/lib/career-ops";
 import { resolveTailoredCover } from "@/lib/apply/cover";
+import { compFor, readCompByN, readProfileComp } from "@/lib/comp-server";
 import { ReportView } from "@/components/report-view";
 import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
@@ -25,6 +26,7 @@ export default async function ReportPage({ params, searchParams }: {
   // identity to match on, and guessing one from the id would surface another
   // offer's cover.
   const coverReady = (await resolveTailoredCover(app?.company, id)) !== null;
+  const comp = app ? compFor(await readCompByN(), app.n) : null;
   // Same name the View link puts in ?company=, so a slug match here is the file that link would open.
   const companyName = app?.company || parseReport(report?.content ?? "").title || "";
   const reportNum = reportNumberFor(id, app, report?.file ?? null);
@@ -44,6 +46,11 @@ export default async function ReportPage({ params, searchParams }: {
       backHref={`/pipeline${query ? `?${query}` : ""}`}
       applyHref={`/pipeline/${encodeURIComponent(id)}/apply${query ? `?${query}` : ""}`}
       reportNum={reportNum}
+      postingUrl={findPostingUrl(id)}
+      jdHref={findStoredJdFor(id) ? `/pipeline/${encodeURIComponent(id)}/jd` : null}
+      savedPostingHref={findStoredJdFor(id, { kind: "pdf" }) ? `/api/jd/${encodeURIComponent(id)}?kind=pdf` : app?.savedPostingHref}
+      comp={comp}
+      payTarget={comp ? readProfileComp() : null}
     />
   );
 }

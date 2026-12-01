@@ -39,6 +39,8 @@ import { RoleChangeRadar } from "@/components/role-change-radar";
 import { ApplicationQuestions } from "@/components/answers/application-questions";
 import { getT } from "@/lib/i18n/server";
 import type { T } from "@/lib/i18n";
+import type { CompFields } from "@/lib/comp-server";
+import { PayBlock, type PayTarget } from "@/components/pay-range";
 
 function applyLineDisplay(t: T, line: string): string {
   switch (line) {
@@ -73,6 +75,11 @@ export async function ReportView({
   backHref = "/pipeline",
   applyHref,
   reportNum = null,
+  postingUrl = null,
+  jdHref = null,
+  savedPostingHref = null,
+  comp = null,
+  payTarget = null,
 }: {
   id: string;
   app: Application | null;
@@ -93,6 +100,17 @@ export async function ReportView({
   backHref?: string;
   applyHref?: string;
   reportNum?: number | null;
+  /** Fallback for reports with no `**URL:**` header field (the common case —
+   *  the parser is tolerant-by-design and most reports never carried one).
+   *  Looked up server-side from data/pipeline.md by report #n. */
+  postingUrl?: string | null;
+  /** In-app page for the saved job description, when jds/ holds one. */
+  jdHref?: string | null;
+  savedPostingHref?: string | null;
+  /** Structured pay (comp_* columns) from the tracker index, when present. */
+  comp?: CompFields | null;
+  /** Profile comp target/floor, for the pay block's comparison line. */
+  payTarget?: PayTarget | null;
 }) {
   const t = await getT();
   const meta = report ? parseReport(report) : null;
@@ -100,7 +118,7 @@ export async function ReportView({
   const score = app?.score || field("Score");
   const date = app?.date || field("Date");
   const archetype = archetypeCaption(field("Archetype"));
-  const url = field("URL");
+  const url = field("URL") || postingUrl || undefined;
   const decision = field("Decision");
   const line = applyLineLabel(score ?? "", meta?.legitimacy);
   const recommended = line === "Recommended";
@@ -142,10 +160,23 @@ export async function ReportView({
           <p className="mt-2 text-xs text-muted">{meta.fields.find((field) => field.label === "Evaluation scope")?.value}</p>
         )}
 
-        {(archetype || date || applyUrl) && (
+        {(archetype || date || applyUrl || jdHref || savedPostingHref) && (
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
             {archetype && <span className="max-w-full truncate">{archetype}</span>}
             {date && <span className="tabular-nums text-faint">{date}</span>}
+            {savedPostingHref && (
+              <a href={savedPostingHref} target="_blank" rel="noreferrer" className="inline-flex items-center justify-center text-brand-text hover:underline max-sm:min-h-[44px]">
+                Saved posting
+              </a>
+            )}
+            {jdHref && (
+              <Link
+                href={jdHref}
+                className="inline-flex items-center justify-center gap-1 text-brand-text hover:underline max-sm:min-h-[44px]"
+              >
+                job description <FileText className="size-3" />
+              </Link>
+            )}
             {applyUrl && (
               <a
                 href={applyUrl}
@@ -153,11 +184,12 @@ export async function ReportView({
                 rel="noreferrer"
                 className="inline-flex items-center justify-center gap-1 text-brand-text hover:underline max-sm:min-h-[44px]"
               >
-                {t("posting")} <ExternalLink className="size-3" />
+                {jdHref ? t("original posting") : t("posting")} <ExternalLink className="size-3" />
               </a>
             )}
           </div>
         )}
+        {comp && <PayBlock comp={comp} target={payTarget} />}
       </header>
       {app && <RoleChangeRadar id={id} company={app.company} title={app.role} />}
 
