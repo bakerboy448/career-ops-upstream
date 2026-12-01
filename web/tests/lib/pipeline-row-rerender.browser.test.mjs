@@ -18,6 +18,7 @@ const root = process.env.PIPELINE_ROW_RERENDER_TEST_ROOT;
 function installCommitProbe() {
   const lastProps = new Map();
   window.__commits = [];
+  window.__rowPay = {};
   window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
     supportsFiber: true,
     renderers: new Map(),
@@ -41,6 +42,9 @@ function installCommitProbe() {
         for (; fiber; fiber = fiber.sibling) {
           const key = fiber.memoizedProps?.["data-application-key"];
           if (fiber.type === "tr" && key && hostParent(fiber)?.type === "tbody") {
+            let owner = fiber.return;
+            while (owner && !owner.memoizedProps?.r) owner = owner.return;
+            if (owner) window.__rowPay[owner.memoizedProps.r.n] = owner.memoizedProps.comp ?? null;
             if (lastProps.has(key) && lastProps.get(key) !== fiber.memoizedProps) rendered.push(key);
             lastProps.set(key, fiber.memoizedProps);
           }
@@ -67,6 +71,7 @@ test("tracker rows re-render only when their own content changes (disposable dat
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(installCommitProbe);
+  const initialPay = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/comp");
   const row = (n) => page.locator("tbody tr").filter({ has: page.getByRole("link", { name: `#${n}`, exact: true }) });
   const settle = () => page.waitForTimeout(300);
   const takeCommits = () => page.evaluate(() => window.__commits.splice(0));
@@ -74,6 +79,15 @@ test("tracker rows re-render only when their own content changes (disposable dat
   await page.goto(`${origin.origin}/pipeline?tab=ALL`);
   await row(13).waitFor();
   assert.equal(await page.locator("tbody tr").count(), 3);
+  const response = await initialPay;
+  assert.equal(response.ok(), true);
+  const { pay } = await response.json();
+  // The initial pay fetch can commit after the rows appear, independently of a click.
+  await page.waitForFunction((expected) => {
+    const rows = Object.entries(window.__rowPay);
+    return rows.length === 3 && rows.every(([n, comp]) =>
+      JSON.stringify(comp) === JSON.stringify(expected?.[String(Number.parseInt(n, 10))] || null));
+  }, pay);
 
   await t.test("ticking one row's checkbox re-renders only that row", async () => {
     await settle();

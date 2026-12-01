@@ -119,6 +119,7 @@ export function TriageRow({
           )}
         </p>
         <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-faint">
+          {job.savedPostingHref && <a href={job.savedPostingHref} target="_blank" rel="noreferrer" className="inline-flex min-h-[44px] items-center text-brand-text hover:underline sm:min-h-0">Saved posting</a>}
           {job.location && (
             <span className="inline-flex items-center gap-0.5 truncate">
               {eligibility === "warn" && (

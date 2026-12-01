@@ -26,6 +26,8 @@ import { homeFollowupRemainder } from "@/lib/home/followups-shown.mjs";
 import { useT } from "@/components/i18n-provider";
 import { rich } from "@/lib/i18n/rich";
 import { intlLocale } from "@/lib/i18n";
+import { ActionsPanel } from "@/components/actions-panel";
+import { scoreLegend } from "@/lib/score-claims.mjs";
 
 // The retention "Today": a dual-loop action queue (the maintainer's
 // "N new matches this week · M follow-ups due"). SUPPLY loop = fresh free-scan
@@ -330,6 +332,18 @@ export function TodayDashboard({
       {/* B. Awaiting your decision */}
       {awaiting.length > 0 && (
         <Section icon={CircleHelp} title={t("Awaiting your decision")} hint={t("Best score first, closed postings last")}>
+          <p className="mb-3 max-w-3xl text-[13px] leading-relaxed text-muted">
+            <span className="font-medium text-foreground">Score</span> is the fit out of 5 from the evaluation report:{" "}
+            {scoreLegend().map((band, index) => (
+              <span key={band.id}>
+                {index > 0 && " · "}
+                <span className="whitespace-nowrap">
+                  <span className="tabular-nums">{band.range}</span> = {band.label.toLowerCase()}
+                </span>
+              </span>
+            ))}
+            . Skip here marks the role Discarded. Applied records that you sent it.
+          </p>
           {applyTarget && (
             <ApplyNext
               n={applyTarget.n}
@@ -388,6 +402,10 @@ export function TodayDashboard({
           </p>
         </div>
       )}
+
+      {/* Self-serve pipeline operations — same registry the assistant dispatches.
+          Under the queue: maintenance comes after the work that needs a decision. */}
+      <ActionsPanel />
 
       <LinkedInPaste />
 

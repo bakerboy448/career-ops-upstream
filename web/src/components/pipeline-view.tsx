@@ -24,6 +24,9 @@ import { isSearchOnlyWrite, queryWithLiveSearch } from "@/lib/list-search-sync.m
 import { useListSearch } from "@/lib/use-list-search";
 import { COMPARE_MAX } from "@/lib/pipeline-compare.mjs";
 import { postingHref, postingLabel } from "@/lib/posting-url.mjs";
+import type { CompFields } from "@/lib/comp-server";
+import { SOURCE_FILTERS, formatMoney, payRange, sourceFilterKey } from "@/lib/comp.mjs";
+import { PayRange } from "@/components/pay-range";
 import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
 import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave } from "@/lib/status-save-hold.mjs";
@@ -47,7 +50,7 @@ import { PipelineKanbanView, PipelineTimelineView } from "@/components/pipeline-
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
 
-const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied", "posted", "reposted", "changed"] as const;
+const SORT_KEYS = ["tracker", "company", "role", "score", "pay", "status", "date", "applied", "posted", "reposted", "changed"] as const;
 // The column headers sort on every key but the status-change date, which only the sort menu offers.
 const HEADER_SORT_KEYS = SORT_KEYS.filter((key) => key !== "changed");
 const VIEWS_KEY = "career-ops:pipeline-views";
@@ -66,6 +69,8 @@ function sortColumnLabel(t: TranslateFn, key: SortKey): string {
       return t("role");
     case "score":
       return t("score");
+    case "pay":
+      return t("pay");
     case "status":
       return t("status");
     case "date":
@@ -98,7 +103,13 @@ const PHONE_SORTS = [
   { value: "changed:1", label: "Last status change (oldest)" },
   { value: "company:1", label: "Company, A to Z" },
   { value: "status:1", label: "Status" },
+  { value: "pay:-1", label: "Pay, highest first" },
 ] as const;
+
+// Annualized pay floors offered by the "Pay" filter (matched against the top of the range).
+const PAY_STEPS = [100_000, 150_000, 200_000, 250_000, 300_000] as const;
+type SourceKey = keyof typeof SOURCE_FILTERS;
+const SOURCE_KEYS = Object.keys(SOURCE_FILTERS) as SourceKey[];
 
 const NO_HIDDEN_ROWS: Record<string, string> = {};
 // The filter with no limit: every row passes. Used when the plugin is absent,
@@ -110,6 +121,8 @@ export function PipelineView({
   inbox,
   inboxCount,
   inboxFitError = null,
+  payFloor = null,
+  payCurrency = "USD",
   trackerShape = "rows",
   cvRows = [],
   inboxAges = {},
@@ -124,6 +137,9 @@ export function PipelineView({
   inbox: InboxJob[] | null;
   inboxCount: number;
   inboxFitError?: string | null;
+  /** Profile walk-away floor (annual, profile currency), offered as a Pay filter step. */
+  payFloor?: number | null;
+  payCurrency?: string;
   trackerShape?: "missing" | "empty" | "malformed" | "rows";
   /** Tracker row numbers that have a tailored CV PDF on disk. */
   cvRows?: string[];
@@ -180,6 +196,27 @@ export function PipelineView({
   const anchor = useRef<string | null>(null);
   const busyRef = useRef(false);
 
+  // Pay comes from /api/comp after render, not from the page: its tracker
+  // query spawns a process, which would hold the page behind its loading state.
+  const [payById, setPayById] = useState<Record<string, CompFields>>({});
+  useEffect(() => {
+    let live = true;
+    fetch("/api/comp")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => { if (live && body?.pay) setPayById(body.pay); })
+      .catch(() => { /* no pay columns; the table still renders */ });
+    return () => { live = false; };
+  }, [applications]);
+  // Keyed by Application.n: "7", "007" and 7 are the same tracker row.
+  const pay = useMemo(() => {
+    const byN: Record<string, CompFields> = {};
+    for (const a of visibleApplications) {
+      const c = payById[String(Number.parseInt(a.n, 10))];
+      if (c) byN[a.n] = c;
+    }
+    return byN;
+  }, [payById, visibleApplications]);
+
   // The URL is the SINGLE source of truth for tab/min/sort/dir, so the home stat
   // tiles' deep links AND the assistant's filterPipeline/navigate actions drive
   // the table identically (no useState mirror → no desync).
@@ -190,9 +227,25 @@ export function PipelineView({
   const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS, visibleTab);
   const sortKey = resolvedSort.key as SortKey;
   const sortDir = resolvedSort.dir;
+  const pPay = parseFloat(params.get("pay") ?? "");
+  const payFilter: number | null = Number.isFinite(pPay) && pPay > 0 ? pPay : null;
+  const srcFilter = sourceFilterKey(params.get("src")) as SourceKey | null;
   const sort = { key: sortKey, dir: sortDir };
   const commuteOn = commute != null;
   const { max: maxCommute, remote: commuteRemote, unknown: commuteUnknown } = commuteOn ? commuteFilterFromParams(params) : NO_COMMUTE_FILTER;
+  // Tab counts depend on the row list alone, never on the query or the sort.
+  const showHidden = params.get("closed") === "1";
+  const tabCounts = useMemo(() => pipelineTabCounts(visibleApplications), [visibleApplications]);
+  const hiddenCounts = useMemo(
+    () => pipelineTabCounts(visibleApplications.filter((r) => isHiddenRow(r, hiddenRows))),
+    [visibleApplications, hiddenRows],
+  );
+  const tabCountOf = useMemo(() => {
+    const counts: Record<string, number> = { INBOX: inboxCount, ALL: listedRows(visibleApplications, hiddenRows, "ALL", showHidden).length };
+    for (const [t, n] of tabCounts) counts[t] = showHidden || !tabHidesRows(t) ? n : n - (hiddenCounts.get(t) ?? 0);
+    return counts;
+  }, [inboxCount, visibleApplications, tabCounts, hiddenCounts, hiddenRows, showHidden]);
+  const emptyTabs = useMemo(() => emptyStageTabs(tabCountOf, visibleTab), [tabCountOf, visibleTab]);
 
   // Search filters locally. The URL catches up once typing pauses, so a
   // reload or the browser Back button still has it. Tab changes include the
@@ -450,19 +503,6 @@ export function PipelineView({
       return value;
     };
   }, []);
-  // Tab counts depend on the row list alone, never on the query or the sort.
-  const showHidden = params.get("closed") === "1";
-  const tabCounts = useMemo(() => pipelineTabCounts(visibleApplications), [visibleApplications]);
-  const hiddenCounts = useMemo(
-    () => pipelineTabCounts(visibleApplications.filter((r) => isHiddenRow(r, hiddenRows))),
-    [visibleApplications, hiddenRows],
-  );
-  const tabCountOf = useMemo(() => {
-    const counts: Record<string, number> = { INBOX: inboxCount, ALL: listedRows(visibleApplications, hiddenRows, "ALL", showHidden).length };
-    for (const [t, n] of tabCounts) counts[t] = showHidden || !tabHidesRows(t) ? n : n - (hiddenCounts.get(t) ?? 0);
-    return counts;
-  }, [inboxCount, visibleApplications, tabCounts, hiddenCounts, hiddenRows, showHidden]);
-  const emptyTabs = useMemo(() => emptyStageTabs(tabCountOf, visibleTab), [tabCountOf, visibleTab]);
   const needle = query.toLowerCase();
   const matchesFilters = useCallback(
     (r: Application) => {
@@ -475,6 +515,20 @@ export function PipelineView({
     },
     [minFilter, needle, scoreOf, searchTextOf, commute, maxCommute, commuteRemote, commuteUnknown],
   );
+  const matchesPay = useCallback(
+    (r: Application) => {
+      if (srcFilter != null) {
+        const want: readonly string[] = SOURCE_FILTERS[srcFilter];
+        if (!want.includes(pay[r.n]?.comp_source ?? "none")) return false;
+      }
+      if (payFilter != null) {
+        const range = payRange(pay[r.n]);
+        if (range == null || range.max < payFilter) return false;
+      }
+      return true;
+    },
+    [pay, payFilter, srcFilter],
+  );
 
   const onTab = useMemo(() => {
     if (tab === "INBOX") return [];
@@ -484,35 +538,43 @@ export function PipelineView({
   const tabRows = useMemo(() => listedRows(onTab, hiddenRows, tab, showHidden), [onTab, hiddenRows, tab, showHidden]);
   const hiddenOnTab = tabHidesRows(tab) ? onTab.length - listedRows(onTab, hiddenRows, tab, false).length : 0;
 
-  const filtered = useMemo(
-    () =>
-      // scoreNum is the real score parser (it handles the tracker's "4.2/5"
-      // cells); sortRows takes it rather than keeping a second copy (#4333).
-      sortRows(
-        tabRows.filter(matchesFilters),
-        { key: sortKey, dir: sortDir },
-        scoreOf,
-        companyLabelOf,
-      ) as Application[],
-    [tabRows, matchesFilters, sortKey, sortDir, scoreOf, companyLabelOf],
-  );
+  const filtered = useMemo(() => {
+    const rows = tabRows.filter(matchesFilters).filter(matchesPay);
+    if (sortKey === "pay") {
+      // Rows without pay sort last in both directions.
+      return [...rows].sort((a, b) => {
+        const am = payRange(pay[a.n])?.mid;
+        const bm = payRange(pay[b.n])?.mid;
+        if (am == null || bm == null) return am == null ? (bm == null ? 0 : 1) : -1;
+        return (am - bm) * sortDir;
+      });
+    }
+    // scoreNum is the real score parser (it handles the tracker's "4.2/5"
+    // cells); sortRows takes it rather than keeping a second copy (#4333).
+    return sortRows(
+      rows,
+      { key: sortKey, dir: sortDir },
+      scoreOf,
+      companyLabelOf,
+    ) as Application[];
+  }, [tabRows, matchesFilters, matchesPay, sortKey, sortDir, pay, scoreOf, companyLabelOf]);
 
   const filteredKeys = useMemo(() => filtered.map(applicationKey), [filtered]);
   const cursor = trackerCursorIndex(filteredKeys, cursorAnchor);
   const cursorKey = filteredKeys[cursor] ?? "";
 
-  const filtering = query !== "" || minFilter != null || maxCommute != null;
+  const filtering = query !== "" || minFilter != null || maxCommute != null || payFilter != null || srcFilter != null;
   const tabLabel = tab === "ALL" ? null : tab.charAt(0) + tab.slice(1).toLowerCase();
   // The empty state needs the All-tab match count. Memoize it with the same
   // inputs as the table filter so a keystroke, while the deferred query is
   // unchanged, does not scan the tracker again.
   const matchesInAll = useMemo(
-    () => listedRows(visibleApplications, hiddenRows, "ALL", showHidden).filter(matchesFilters).length,
-    [visibleApplications, hiddenRows, showHidden, matchesFilters],
+    () => listedRows(visibleApplications, hiddenRows, "ALL", showHidden).filter(matchesFilters).filter(matchesPay).length,
+    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesPay],
   );
   const hiddenMatches = useMemo(
-    () => (showHidden ? 0 : listedRows(visibleApplications, hiddenRows, "ALL", true).filter(matchesFilters).length - matchesInAll),
-    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesInAll],
+    () => (showHidden ? 0 : listedRows(visibleApplications, hiddenRows, "ALL", true).filter(matchesFilters).filter(matchesPay).length - matchesInAll),
+    [visibleApplications, hiddenRows, showHidden, matchesFilters, matchesPay, matchesInAll],
   );
   const emptyState =
     filtered.length > 0
@@ -548,7 +610,7 @@ export function PipelineView({
       ? empty.heading
       : t("{shown} of {total} shown", { shown: filtered.length, total: tabRows.length });
 
-  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${maxCommute ?? ""}|${commuteRemote}|${commuteUnknown}|${filtered.length}`;
+  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${payFilter ?? ""}|${srcFilter ?? ""}|${maxCommute ?? ""}|${commuteRemote}|${commuteUnknown}|${filtered.length}`;
   const [windowState, setWindowState] = useState<{ key: string; span: { start: number; end: number } } | null>(null);
   // Until the next measurement after a filter change, keep the last measured
   // rows (fitted to the new count) so a row on screen keeps its editor state.
@@ -826,10 +888,9 @@ export function PipelineView({
         <div>
           <h1 className="font-display text-2xl tracking-tight text-landing">{t("Pipeline")}</h1>
           <p className="mt-1 text-sm text-muted">
-            {rich(t("{inbox} in inbox · {tracked} tracked"), {
-              inbox: <span className="tabular-nums">{inboxCount}</span>,
-              tracked: <span className="tabular-nums">{visibleApplications.length}</span>,
-            })}
+            <span className="tabular-nums">{inboxCount}</span> not scored yet ·{" "}
+            <span className="tabular-nums">{visibleApplications.length}</span> tracked ·{" "}
+            <span className="tabular-nums">{tabCountOf.EVALUATED ?? 0}</span> waiting for your decision
           </p>
         </div>
         {/* the tracker has its own search; the inbox brings its own facet filters */}
@@ -1130,6 +1191,47 @@ export function PipelineView({
         <p role="alert" className="mt-3 text-xs text-red-500">{commuteError}</p>
       )}
 
+      {visibleTab !== "INBOX" && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+          <label className="inline-flex items-center gap-1.5 text-faint" title="Top of the annualized pay range">
+            Pay
+            <select
+              value={payFilter ?? ""}
+              onChange={(e) => setParams({ pay: e.target.value || null })}
+              className="rounded-md border border-border bg-surface/60 px-2 py-1 text-xs text-foreground outline-none focus:border-brand/50"
+            >
+              <option value="">any</option>
+              {payFloor != null && !(PAY_STEPS as readonly number[]).includes(payFloor) && (
+                <option value={payFloor}>top ≥ my floor ({formatMoney(payFloor, payCurrency)})</option>
+              )}
+              {PAY_STEPS.map((v) => (
+                <option key={v} value={v}>
+                  top ≥ ${v / 1000}K/yr{v === payFloor ? " (my floor)" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Link href="/salary" className="ml-auto text-faint transition-colors hover:text-brand-text">
+            Salary view →
+          </Link>
+          <label className="inline-flex items-center gap-1.5 text-faint" title="Where the pay range came from">
+            Pay source
+            <select
+              value={srcFilter ?? ""}
+              onChange={(e) => setParams({ src: e.target.value || null })}
+              className="rounded-md border border-border bg-surface/60 px-2 py-1 text-xs text-foreground outline-none focus:border-brand/50"
+            >
+              <option value="">any</option>
+              {SOURCE_KEYS.map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
+
       {visibleTab !== "INBOX" && (minFilter != null || maxCommute != null) && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-xs text-faint">{t("Filtered:")}</span>
@@ -1239,7 +1341,7 @@ export function PipelineView({
       )}
 
       {visibleTab !== "INBOX" && displayMode === "table" && (
-        <p className="mt-2 text-xs text-faint">{t("j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.")}</p>
+        <p className="mt-2 text-xs text-faint max-sm:hidden">{t("Keyboard: j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.")}</p>
       )}
 
       {visibleTab === "INBOX" ? (
@@ -1248,7 +1350,7 @@ export function PipelineView({
           {inbox === null ? (
             <div role="status" className="mt-4 overflow-x-auto rounded-2xl border border-border">
               <span className="sr-only">{t("Loading inbox…")}</span>
-              <table aria-hidden="true" className="w-full min-w-[44rem] text-sm">
+              <table aria-hidden="true" className="w-full min-w-[52rem] text-sm">
                 <tbody className="divide-y divide-border">
                   <PipelineTableRowsSkeleton />
                 </tbody>
@@ -1296,13 +1398,17 @@ export function PipelineView({
             aria-label={t("Tracked applications")}
             aria-rowcount={filtered.length + 1}
             className={cn(
-              "w-full min-w-[44rem] text-sm min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[14rem] min-[1440px]:[&_th:nth-child(7)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem]",
+              "w-full text-sm sm:min-w-[44rem] min-[1440px]:table-fixed min-[1440px]:[&_th:nth-child(1)]:w-11 min-[1440px]:[&_th:nth-child(2)]:w-[4.5rem] min-[1440px]:[&_th:nth-child(5)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(6)]:w-[7rem] min-[1440px]:[&_th:nth-child(7)]:w-[14rem] min-[1440px]:[&_th:nth-child(8)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(9)]:w-[6.75rem]",
+              // The pay column is the 6th, so every width from the 6th on sits one place
+              // later than upstream's. Company and role take fixed widths too: percentages
+              // beside this many fixed columns squeeze them to nothing, so a table wider
+              // than the page scrolls instead.
               // The commute column sits before the resume column, so the resume width
               // sits after the Posted and Reposted columns. Fixed widths are laid out first and company and role
               // split what is left, so the new column's width comes out of those two.
               commuteOn
-                ? "min-[1440px]:[&_th:nth-child(3)]:w-[16%] min-[1440px]:[&_th:nth-child(4)]:w-[22%] min-[1440px]:[&_th:nth-child(9)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(10)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(11)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(12)]:w-[4.75rem]"
-                : "min-[1440px]:[&_th:nth-child(3)]:w-[20%] min-[1440px]:[&_th:nth-child(4)]:w-[24%] min-[1440px]:[&_th:nth-child(9)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(10)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(11)]:w-[4.75rem]",
+                ? "min-[1440px]:[&_th:nth-child(3)]:w-[11rem] min-[1440px]:[&_th:nth-child(4)]:w-[14rem] min-[1440px]:[&_th:nth-child(10)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(11)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(12)]:w-[5.5rem] min-[1440px]:[&_th:nth-child(13)]:w-[4.75rem]"
+                : "min-[1440px]:[&_th:nth-child(3)]:w-[11rem] min-[1440px]:[&_th:nth-child(4)]:w-[14rem] min-[1440px]:[&_th:nth-child(10)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(11)]:w-[6.75rem] min-[1440px]:[&_th:nth-child(12)]:w-[4.75rem]",
             )}
           >
             <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
@@ -1320,8 +1426,11 @@ export function PipelineView({
                     key={k}
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
                     className={cn(
-                      "whitespace-nowrap px-4 py-2.5 font-medium",
+                      "whitespace-nowrap px-4 py-2.5 font-medium max-sm:px-1.5",
                       (k === "date" || k === "applied" || k === "posted" || k === "reposted") && "hidden lg:table-cell",
+                      // On a phone the role sits under the company, and the
+                      // row number, pay and resume are on the detail page.
+                      (k === "tracker" || k === "role" || k === "pay") && "max-sm:hidden",
                     )}
                   >
                     <button
@@ -1335,7 +1444,7 @@ export function PipelineView({
                   </th>
                 ))}
                 {commuteOn && <th className="whitespace-nowrap px-4 py-2.5 font-medium">{t("commute")}</th>}
-                <th className="whitespace-nowrap px-4 py-2.5 font-medium">{t("resume")}</th>
+                <th className="whitespace-nowrap px-4 py-2.5 font-medium max-sm:hidden">{t("resume")}</th>
               </tr>
             </thead>
             {/* Keep editors mounted while query navigation is pending: sorting
@@ -1359,6 +1468,7 @@ export function PipelineView({
                     isCursor={cursor === index}
                     hasCv={hasCv.has(r.n)}
                     commute={commuteOn ? (commute[r.n] ?? null) : undefined}
+                    comp={pay[r.n]}
                     detailQuery={detailQuery}
                     heldSave={heldSaves.get(key)}
                     onToggle={toggleRow}
@@ -1420,6 +1530,7 @@ const TrackerRow = memo(function TrackerRow({
   isCursor,
   hasCv,
   commute,
+  comp,
   detailQuery,
   heldSave,
   onToggle,
@@ -1435,6 +1546,7 @@ const TrackerRow = memo(function TrackerRow({
   hasCv: boolean;
   /** Drive time, or null when unknown. undefined: no commute plugin, so no cell. */
   commute?: CommuteCell | null;
+  comp?: CompFields;
   detailQuery: string;
   heldSave?: { phase: "pending"; status: string } | { phase: "failed"; error: string };
   onToggle: (key: string, shift: boolean) => void;
@@ -1455,7 +1567,7 @@ const TrackerRow = memo(function TrackerRow({
   const open = (event: MouseEvent<HTMLAnchorElement>) => onOpen(event, r.n);
   const arm = (event: PointerEvent<HTMLAnchorElement>) => onArm(event, r.n);
   return (
-    <tr data-application-key={key} aria-rowindex={rowIndex + 2} data-tracker-cursor={isCursor ? "true" : undefined} className={cn("group transition-colors hover:bg-surface/40", isCursor && "bg-brand-soft/60")}>
+    <tr data-application-key={key} aria-rowindex={rowIndex + 2} data-tracker-cursor={isCursor ? "true" : undefined} className={cn("group transition-colors hover:bg-surface/40 max-sm:[&>td]:px-1.5 max-sm:[&>td:first-child]:pl-3", isCursor && "bg-brand-soft/60")}>
       <td className="w-8 px-3 py-3">
         <input
           type="checkbox"
@@ -1467,20 +1579,31 @@ const TrackerRow = memo(function TrackerRow({
           }}
         />
       </td>
-      <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums">
+      <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums max-sm:hidden">
         <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="transition-colors group-hover:text-brand-text">
           #{r.n}
         </Link>
       </td>
-      <td className="px-4 py-3 font-medium">
+      <td className="px-4 py-3 font-medium max-sm:max-w-0 max-sm:w-full">
         <Link href={detailHref} onPointerDown={arm} onClick={open} className="flex items-center gap-2.5 min-w-0 transition-colors group-hover:text-brand-text min-[1440px]:w-full">
-          <CompanyLogo name={company.logoName} size={20} />
-          <span className="block max-w-64 truncate min-[1440px]:min-w-0 min-[1440px]:flex-1 min-[1440px]:max-w-none" title={company.label}>{company.label}</span>
+          <span className="shrink-0 max-sm:hidden"><CompanyLogo name={company.logoName} size={20} /></span>
+          <span className="min-w-0 max-sm:flex-1 max-sm:[&>span]:max-w-none">
+            <span className="block max-w-64 truncate min-[1440px]:min-w-0 min-[1440px]:flex-1 min-[1440px]:max-w-none" title={company.label}>{company.label}</span>
+            <span className="block truncate text-xs font-normal text-muted sm:hidden">{r.role}</span>
+          </span>
         </Link>
+        <span className="block truncate text-[11px] font-normal text-faint tabular-nums sm:hidden">
+          <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="hover:underline">
+            #{r.n}
+          </Link>
+          {r.date ? ` · ${t("Evaluated on {date}", { date: r.date })}` : ""}
+          {r.postedAt ? ` · ${t("Posted {date}", { date: r.postedAt })}` : ""}
+        </span>
       </td>
-      <td className="min-w-0 px-4 py-3 text-muted min-[1440px]:overflow-hidden">
+      <td className="min-w-0 px-4 py-3 text-muted max-sm:hidden min-[1440px]:overflow-hidden">
         <div className="flex min-w-0 items-center gap-2">
           <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="block max-w-72 truncate min-[1440px]:min-w-[8rem] min-[1440px]:flex-1 min-[1440px]:max-w-none" title={r.role}>{r.role}</Link>
+          {r.savedPostingHref && <a href={r.savedPostingHref} target="_blank" rel="noreferrer" className="inline-flex min-h-[44px] items-center text-xs text-brand-text hover:underline sm:min-h-0">Saved posting</a>}
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">{t("Closes {date}", { date: r.closesAt })}</span>
           ) : null}
@@ -1508,6 +1631,9 @@ const TrackerRow = memo(function TrackerRow({
           </span>
         )}
       </td>
+      <td className="px-4 py-3 text-muted max-sm:hidden">
+        <PayRange comp={comp} />
+      </td>
       <td className="whitespace-nowrap px-4 py-3 text-muted">
         <StatusSelect
           n={r.n}
@@ -1526,7 +1652,7 @@ const TrackerRow = memo(function TrackerRow({
       {commute !== undefined && (
         <td data-commute className="whitespace-nowrap px-4 py-3 text-muted tabular-nums">{commuteLabel(commute)}</td>
       )}
-      <td className="whitespace-nowrap px-4 py-3">
+      <td className="whitespace-nowrap px-4 py-3 max-sm:hidden">
         {hasCv ? (
           <a
             href={`/api/cv-pdf?application=${encodeURIComponent(r.n)}`}
