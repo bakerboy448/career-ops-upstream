@@ -4,6 +4,8 @@ import {
   checkRequest,
   parseAllowedHosts,
   parseAllowedOrigins,
+  trustedPeer,
+  PEER_HEADER,
 } from "@/lib/origin-guard.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { dataRootGate, refusalPage } from "@/lib/data-root-gate.mjs";
@@ -27,6 +29,7 @@ export function proxy(req: NextRequest) {
     secFetchSite: req.headers.get("sec-fetch-site"),
     origin: req.headers.get("origin"),
     host: req.headers.get("host"),
+    peer: trustedPeer(req.headers.get(PEER_HEADER), process.env),
     allowedHosts: parseAllowedHosts(process.env.CAREER_OPS_WEB_ALLOWED_HOSTS),
     allowedOrigins: parseAllowedOrigins(process.env.CAREER_OPS_ALLOWED_ORIGINS),
   });
