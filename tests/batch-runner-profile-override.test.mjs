@@ -78,10 +78,14 @@ function fixture({ resolver = 'current', externalDataRoot = false } = {}) {
   writeFileSync(join(altDir, 'me.yml'), OVERRIDE_PROFILE);
 
   writeFileSync(join(batchDir, 'batch-prompt.md'), '# Fixture batch worker prompt\n\nURL: {{URL}}\n');
-  writeFileSync(join(batchDir, 'batch-input.tsv'), [
+  const batchInput = [
     'id\turl\tsource\tnotes',
     '1\thttps://example.com/job\tfixture\t-',
-  ].join('\n') + '\n');
+  ].join('\n') + '\n';
+  writeFileSync(join(batchDir, 'batch-input.tsv'), batchInput);
+  // Fork: batch bookkeeping (input, state, logs) lives under the data root.
+  mkdirSync(join(dataRoot, 'batch'), { recursive: true });
+  writeFileSync(join(dataRoot, 'batch', 'batch-input.tsv'), batchInput);
 
   // The worker path, not the dry run: these keep the runner from reaching
   // anything outside the fixture before the stub claude captures the prompt.

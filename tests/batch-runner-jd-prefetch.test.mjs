@@ -30,7 +30,10 @@ const SRC = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf-8').replace(/
 // Extract the curl prefetch block once so flag assertions target only that region,
 // not unrelated SRC matches that happen to share flag names.
 const curlPrefetchBlock = (() => {
-  const m = SRC.match(/if command -v curl >\/dev\/null 2>&1; then[\s\S]*?\n  fi\n/);
+  // The curl prefetch is guarded by an optional `[[ ! -s "$jd_file" ]] &&`
+  // prefix so the Workday CXS browser-extract branch above can pre-fill
+  // $jd_file and skip the curl round-trip. Tolerate that prefix here.
+  const m = SRC.match(/if (?:\[\[ ! -s "\$jd_file" \]\] && )?command -v curl >\/dev\/null 2>&1; then[\s\S]*?\n  fi\n/);
   if (!m) throw new Error('Missing curl prefetch block');
   return m[0];
 })();
@@ -227,7 +230,7 @@ if (/rm -f "\$resolved_prompt" "\$jd_file"/.test(SRC) || /rm -f "\$jd_file"/.tes
 // The prefetch block must occur BEFORE the "--- Processing offer" log line so
 // the operator sees the prefetch outcome before the worker launch message.
 const mktemPos = SRC.indexOf('jd_file="$(mktemp');
-const prefetchPos = SRC.indexOf('if command -v curl');
+const prefetchPos = SRC.indexOf('command -v curl');
 const processingPos = SRC.indexOf('echo "--- Processing offer');
 if (mktemPos >= 0 && prefetchPos >= 0 && processingPos >= 0 &&
     mktemPos < prefetchPos && prefetchPos < processingPos) {
@@ -237,7 +240,15 @@ if (mktemPos >= 0 && prefetchPos >= 0 && processingPos >= 0 &&
 }
 
 // Log messages must be present for both the thin-content and rich-content paths.
-if (/JD prefetch.*thin content/.test(SRC)) {
+// The thin-content reason is templated through a `thin_reason` variable (it
+// carries either "thin content (...)" for a genuine word-count shortfall or
+// "junk shell (...)" for content that clears the count but fails the
+// JD-signal check), so the literal words no longer sit on the same source
+// line as "JD prefetch" — check the mechanism (assignment + interpolation)
+// instead of a single-line literal match.
+if (/thin_reason\s*=\s*"thin content/.test(SRC) && /JD prefetch:\s*\$\{thin_reason\}/.test(SRC)) {
+  pass('thin-content log message is present ("JD prefetch: ${thin_reason}", assigned "thin content (...)")');
+} else if (/JD prefetch.*thin content/.test(SRC)) {
   pass('thin-content log message is present ("JD prefetch: thin content")');
 } else {
   fail('thin-content log message is missing — operators cannot see prefetch fallback reason');
@@ -471,8 +482,11 @@ if (!wordCountMatch) {
   try {
     // Extract the curl block and word-count block from SRC.
     // We look for the block between mktemp and the echo "--- Processing offer" line.
+    // A single newline (not a required blank line) precedes the echo: a
+    // defensive $retries validation was later added directly above it,
+    // removing the blank-line gap this regex used to anchor on.
     const prefetchBlock = SRC.match(
-      /jd_file="\$\(mktemp[\s\S]*?\n\n  echo "--- Processing offer/
+      /jd_file="\$\(mktemp[\s\S]*?\n  echo "--- Processing offer/
     );
 
     if (!prefetchBlock) {
@@ -518,8 +532,20 @@ if (!wordCountMatch) {
 
       const bash = getBash();
 
+      // Build N filler words with exactly one JD-signal token swapped in
+      // (word count is unchanged; a bare "word" repeated N times would clear
+      // the count threshold but read as junk under the content-quality check
+      // added alongside the thin-content fallback — these fixtures exercise
+      // the "kept" outcome, so they need a real signal phrase present, same
+      // as any genuine JD would carry.
+      const signalWords = (n) => {
+        const words = Array.from({ length: n }, () => 'word');
+        words[0] = 'responsibilities';
+        return words;
+      };
+
       // Case 1: rich HTML → file stays populated
-      const richHtml = '<p>' + 'word '.repeat(120).trim() + '</p>';
+      const richHtml = '<p>' + signalWords(120).join(' ') + '</p>';
       const script1 = join(work, 'case1.sh');
       writeFileSync(script1, buildScript(richHtml));
       const result1 = execFileSync(bash, [script1], { encoding: 'utf-8', timeout: 30000 }).trim();
@@ -573,7 +599,7 @@ if (!wordCountMatch) {
       }
 
       // Case 5: exactly 80 words → file kept (threshold is < 80, not <=)
-      const html80 = '<p>' + 'word '.repeat(80).trim() + '</p>';
+      const html80 = '<p>' + signalWords(80).join(' ') + '</p>';
       const script5 = join(work, 'case5.sh');
       writeFileSync(script5, buildScript(html80));
       const result5 = execFileSync(bash, [script5], { encoding: 'utf-8', timeout: 30000 }).trim();
@@ -592,7 +618,7 @@ if (!wordCountMatch) {
       }
 
       // Case 8: exactly 80 words separated by NBSP entities → file kept
-      const html80nbsp = '<p>' + Array.from({length: 80}, () => 'word').join('&nbsp;&#160;&#xA0;') + '</p>';
+      const html80nbsp = '<p>' + signalWords(80).join('&nbsp;&#160;&#xA0;') + '</p>';
       const script8 = join(work, 'case8.sh');
       writeFileSync(script8, buildScript(html80nbsp));
       const result8 = execFileSync(bash, [script8], { encoding: 'utf-8', timeout: 30000 }).trim();
@@ -666,7 +692,7 @@ if (!wordCountMatch) {
       // `Location:https://...` and `Location: https://...`.
       const publicRedirectTrace = join(work, 'public-redirect-trace.txt');
       const publicRedirectFile = join(work, 'public-redirect.html');
-      const publicRedirectHtml = '<p>' + 'word '.repeat(120).trim() + '</p>';
+      const publicRedirectHtml = '<p>' + signalWords(120).join(' ') + '</p>';
       const publicRedirectScript = join(work, 'case-redirect-public.sh');
       writeFileSync(publicRedirectScript, [
         '#!/usr/bin/env bash',

@@ -330,12 +330,15 @@ if (isMainModule(import.meta.url)) {
     return value;
   }
 
-  function resolveInsideRepo(inputPath, fallbackPath, flag, root = CAREER_OPS) {
+  function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) {
     // Explicit user-passed paths are trusted as-is; only defaults are checked.
     if (inputPath) return resolve(inputPath);
     const abs = resolve(fallbackPath);
-    const rel = relative(root, abs);
-    if (rel.startsWith('..') || isAbsolute(rel)) {
+    const inside = roots.some((root) => {
+      const rel = relative(root, abs);
+      return !rel.startsWith('..') && !isAbsolute(rel);
+    });
+    if (!inside) {
       console.error(`Invalid ${flag}: path must stay inside the career-ops root (${abs})`);
       process.exit(1);
     }
@@ -346,9 +349,15 @@ if (isMainModule(import.meta.url)) {
     ? join(CAREER_OPS, 'data/pipeline.md')
     : join(CAREER_OPS, 'pipeline.md');
   const PIPELINE_FILE = resolveInsideRepo(argValue('--pipeline'), defaultPipeline, '--pipeline');
-  const inputPath = resolveInsideRepo(argValue('--input'), join(CHECKOUT_ROOT, 'batch', 'batch-input.tsv'), '--input', CHECKOUT_ROOT);
+  // batch-runner.sh keeps its working files under the data root when one has
+  // them; the checkout's batch/ is the fallback.
+  const batchDefault = (name) => {
+    const dataFile = join(CAREER_OPS, 'batch', name);
+    return existsSync(dataFile) ? dataFile : join(CHECKOUT_ROOT, 'batch', name);
+  };
+  const inputPath = resolveInsideRepo(argValue('--input'), batchDefault('batch-input.tsv'), '--input', [CHECKOUT_ROOT, CAREER_OPS]);
   const INPUT_FILE = canonicalInputPath(inputPath);
-  const STATE_FILE = resolveInsideRepo(argValue('--state'), join(CHECKOUT_ROOT, 'batch', 'batch-state.tsv'), '--state', CHECKOUT_ROOT);
+  const STATE_FILE = resolveInsideRepo(argValue('--state'), batchDefault('batch-state.tsv'), '--state', [CHECKOUT_ROOT, CAREER_OPS]);
 
   // --url: normalized the way parsePending normalizes each row, so the match
   // and the dedupe below compare the same form of the URL.

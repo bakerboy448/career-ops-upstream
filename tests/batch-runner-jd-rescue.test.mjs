@@ -20,7 +20,11 @@ if (rescue) pass('batch-runner.sh has the jd-rescue block'); else fail('the jd-r
 const rawAt = SRC.indexOf('cp "$jd_file" "$jd_raw_file"');
 const stripAt = SRC.indexOf('jd_prefetch_words=$(node -e');
 const rescueAt = SRC.indexOf('jd-rescue.mjs" "$url"');
-const thinAt = SRC.indexOf('thin content (${jd_prefetch_words} words) — worker will WebFetch');
+// Fork: the thin message is built through $thin_reason (JD-signal check).
+const thinAt = [
+  'thin content (${jd_prefetch_words} words) — worker will WebFetch',
+  'thin_reason="thin content (${jd_prefetch_words} words)"',
+].map((s) => SRC.indexOf(s)).find((i) => i !== -1) ?? -1;
 const apiAt = SRC.indexOf('local jd_api_words=0');
 if (rawAt !== -1 && rawAt < stripAt && stripAt < rescueAt && rescueAt < thinAt && thinAt < apiAt) {
   pass('raw copy → strip → rescue → thin check → ATS API fallback, in that order');

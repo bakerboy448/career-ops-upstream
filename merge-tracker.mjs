@@ -1961,6 +1961,10 @@ export async function mergeTracker(options = {}) {
     // of merged/ so a re-run picks them up, and they make the process exit non-zero
     // instead of reporting a success that did not happen.
     const failedAdditions = [];
+    // Fork: archive whitelist. A TSV moves to merged/ only when its row was
+    // written ('merged') or discarding it is provably safe ('skipped-safe').
+    // Any other path (a malformed TSV, a future unclassified skip) stays pending.
+    const fileOutcome = new Map();
     // TSVs refused before they reached the dedup: by the parser (a header that
     // labels a column twice, a blank required cell, a possible column swap) or
     // by the batch-state guard. Each refusal's warning asks the user to fix
@@ -2457,6 +2461,7 @@ export async function mergeTracker(options = {}) {
             + `${addition.role} produced no score (${String(addition.score).trim()}); `
             + `keeping ${duplicate.score}`,
           );
+          fileOutcome.set(file, 'skipped-safe'); // re-eval with no score; existing scored row kept
           skipped++;
           continue;
         }
@@ -2584,6 +2589,7 @@ export async function mergeTracker(options = {}) {
           if (refreshed) Object.assign(duplicate, refreshed);
           else duplicate.raw = updatedLine;
           updated++;
+          fileOutcome.set(file, 'merged');
         } else {
           // Unreachable once `raw` is refreshed above, but never silent again: a
           // row we cannot locate means the addition was NOT applied, so say so,
@@ -2647,6 +2653,7 @@ export async function mergeTracker(options = {}) {
           existingApps.push(parsedNew);
         }
         added++;
+        fileOutcome.set(file, 'merged');
         console.log(`➕ Add #${entryNum}: ${addition.company} — ${addition.role} (${addition.score})`);
       }
     }
@@ -2681,6 +2688,8 @@ export async function mergeTracker(options = {}) {
       appLines.splice(insertIdx, 0, ...newLines);
     }
 
+    const unresolved = tsvFiles.filter(f => !fileOutcome.has(f) && !failedAdditions.includes(f));
+
     // Write back. keptEarlierBackup tells the PDF sync below not to replace
     // a backup this write just saved, but only while the locked tracker still
     // matches postMergeText. Another merge can replace both between the
@@ -2697,15 +2706,32 @@ export async function mergeTracker(options = {}) {
       // Archiving a TSV whose row never reached the tracker is what turns a bug
       // into permanent data loss. The .bak beside the tracker is the previous
       // file, so it does not contain that row either.
+      // Unclassified files stay pending and are logged, but do not fail the run:
+      // batch-runner.sh calls merge-tracker under `set -e`.
+      for (const file of unresolved) {
+        console.warn(`⚠️  ${file}: no confirmed outcome (not added, updated, or a documented safe skip) — left pending in ${ADDITIONS_DIR}, NOT archived to merged/.`);
+      }
       if (!existsSync(MERGED_DIR)) mkdirSync(MERGED_DIR, { recursive: true });
-      const archivable = tsvFiles.filter(f => !failedAdditions.includes(f) && !refusedAdditions.includes(f));
+      const archivable = tsvFiles.filter(f => {
+        const outcome = fileOutcome.get(f);
+        return (outcome === 'merged' || outcome === 'skipped-safe') && !failedAdditions.includes(f) && !refusedAdditions.includes(f);
+      });
       for (const file of archivable) {
-        renameSync(join(ADDITIONS_DIR, file), join(MERGED_DIR, file));
+        const dest = join(MERGED_DIR, file);
+        if (existsSync(dest)) {
+          // A retry reused a batch id whose earlier evaluation is already archived;
+          // keep both instead of overwriting the earlier evidence.
+          const disambiguated = join(MERGED_DIR, `${basename(file, '.tsv')}.collision-${Date.now()}.tsv`);
+          console.warn(`⚠️  ${basename(dest)} already exists in merged/ (batch id reused by a later retry) — archiving this run's copy as ${basename(disambiguated)}`);
+          renameSync(join(ADDITIONS_DIR, file), disambiguated);
+        } else {
+          renameSync(join(ADDITIONS_DIR, file), dest);
+        }
       }
       console.log(`\n✅ Moved ${archivable.length} TSVs to merged/`);
     }
 
-    console.log(`\n📊 Summary: +${added} added, 🔄${updated} updated, ⏭️${skipped} skipped${failedAdditions.length ? `, ❌${failedAdditions.length} NOT merged` : ''}`);
+    console.log(`\n📊 Summary: +${added} added, 🔄${updated} updated, ⏭️${skipped} skipped${failedAdditions.length ? `, ❌${failedAdditions.length} NOT merged` : ''}${unresolved.length ? `, ⚠️${unresolved.length} left pending (unclassified)` : ''}`);
     if (missingReports > 0) console.log(`⚠️  ${missingReports} row(s) link to a report that is not on disk (see warnings above)`);
     if (unwrittenNotes > 0) console.log(`⚠️  ${unwrittenNotes} note(s) not written: this tracker has no Notes column (see warnings above)`);
     if (refusedAdditions.length > 0 && !DRY_RUN) {

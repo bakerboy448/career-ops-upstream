@@ -31,6 +31,7 @@ import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { sectionKind, processedHeadingFor } from './lib/pipeline-sections.mjs';
 import { normalizeUrl } from './url-key.mjs';
+import { loadYaml } from './lib/yaml-document.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 const CODEBASE_ROOT = dirname(fileURLToPath(import.meta.url));
@@ -84,7 +85,11 @@ const defaultPipeline = existsSync(join(CAREER_OPS, 'data/pipeline.md'))
   ? join(CAREER_OPS, 'data/pipeline.md')
   : join(CAREER_OPS, 'pipeline.md');
 const PIPELINE_FILE = resolveInsideRepo(flagValue(args, '--pipeline'), defaultPipeline, '--pipeline');
-const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), join(CODEBASE_ROOT, 'batch/batch-state.tsv'), '--state', [CODEBASE_ROOT, CAREER_OPS]);
+// batch-runner.sh keeps its state under the data root; the code checkout is the
+// fallback for single-root installs.
+const dataRootState = join(CAREER_OPS, 'batch/batch-state.tsv');
+const defaultState = existsSync(dataRootState) ? dataRootState : join(CODEBASE_ROOT, 'batch/batch-state.tsv');
+const STATE_FILE = resolveInsideRepo(flagValue(args, '--state'), defaultState, '--state', [CODEBASE_ROOT, CAREER_OPS]);
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 
 // ---- guards ----
@@ -116,7 +121,13 @@ for (const line of readFileSync(STATE_FILE, 'utf-8').split(/\r?\n/)) {
   if (status !== 'completed' && status !== 'skipped') continue;
   if (!url || !url.trim()) continue;
   const dealbreaker = status === 'skipped' && (error || '').startsWith('dealbreaker:');
-  DONE.set(urlKey(url.trim()), { reportNum: (reportNum || '').trim(), score: (score || '').trim(), dealbreaker });
+  DONE.set(urlKey(url.trim()), {
+    reportNum: (reportNum || '').trim(),
+    score: (score || '').trim(),
+    dealbreaker,
+    skipped: status === 'skipped',
+    reason: (error || '').trim(),
+  });
 }
 
 if (DONE.size === 0) {
@@ -183,6 +194,33 @@ function resolvePdf(reportFile) {
   // A filename ending in .pdf (path or basename), not a bare ".pdf" mention in
   // a localized "not generated" note.
   return rep && (/[^\s]+\.pdf\b/i.test(rep) || rep.includes('✅')) ? '✅' : '❌';
+}
+
+// ---- company names from portals.yml ----
+// A Workday posting can reach pipeline.md under its tenant slug ("ghr") rather
+// than the company name. portals.yml names the company; use that name when the
+// pipeline's company is the slug of the posting's own tenant.
+const WORKDAY_TENANT_RE = /^https?:\/\/([a-z0-9-]+)\.wd[\w-]*\.myworkdayjobs\.com\//i;
+const workdayTenant = (url) => WORKDAY_TENANT_RE.exec(String(url || ''))?.[1]?.toLowerCase() ?? '';
+const PORTAL_NAMES = new Map(); // tenant slug -> company name
+{
+  const portalsFile = join(CAREER_OPS, 'portals.yml');
+  if (existsSync(portalsFile)) {
+    try {
+      const doc = loadYaml(readFileSync(portalsFile, 'utf-8'));
+      for (const entry of Array.isArray(doc?.tracked_companies) ? doc.tracked_companies : []) {
+        const tenant = workdayTenant(entry?.careers_url);
+        const name = typeof entry?.name === 'string' ? entry.name.trim() : '';
+        if (tenant && name && !PORTAL_NAMES.has(tenant)) PORTAL_NAMES.set(tenant, name);
+      }
+    } catch { /* unreadable portals.yml: keep the pipeline's own names */ }
+  }
+}
+function displayCompany(company, url) {
+  const tenant = workdayTenant(url);
+  const real = tenant && PORTAL_NAMES.get(tenant);
+  if (real && company.trim().toLowerCase() === tenant) return real;
+  return company;
 }
 
 // ---- parse pipeline.md ----
@@ -258,7 +296,8 @@ function reconcile() {
     }
 
     if (done.dealbreaker) {
-      const [, company = '', role = ''] = body.split('|').map(s => s.trim());
+      const [, rawCompany = '', role = ''] = body.split('|').map(s => s.trim());
+      const company = displayCompany(rawCompany, url);
       movedProcLines.push(`- [x] SKIP | ${url} | ${company} | ${role} | N/A | PDF ❌`);
       moved.push({ url, company, role, num: '-', score: 'SKIP, dealbreaker' });
       procUrls.add(key);
@@ -267,6 +306,19 @@ function reconcile() {
     }
 
     const reportFile = findReportFile(done.reportNum);
+    const reportExpected = /^\d+$/.test(done.reportNum) && done.reason.startsWith('below-min-score');
+    if (!reportFile && done.skipped && !reportExpected) {
+      // A skip that never promised a report (expired posting, thin page) is
+      // finished: the batch will not retry it, so it must leave the inbox. A
+      // below-min-score skip whose report is missing stays pending.
+      const [, rawCompany = '', role = ''] = body.split('|').map(s => s.trim());
+      const company = displayCompany(rawCompany, url);
+      movedProcLines.push(`- [x] SKIP | ${url} | ${company} | ${role} | N/A | PDF ❌`);
+      moved.push({ url, company, role, num: '-', score: 'SKIP, skipped' });
+      procUrls.add(key);
+      removeIdx.add(i);
+      continue;
+    }
     if (!reportFile) {
       // No report on disk — leave it in Pendientes rather than write a dead link.
       skippedNoReport.push({ url, reportNum: done.reportNum || '?' });
@@ -274,7 +326,7 @@ function reconcile() {
     }
 
     const parts = body.split('|').map(s => s.trim());
-    const company = parts[1] || '';
+    const company = displayCompany(parts[1] || '', url);
     const role = parts[2] || '';
     const score = resolveScore(done.score, reportFile);
     const pdf = resolvePdf(reportFile);

@@ -34,7 +34,8 @@ try {
     '',
   ].join('\n'));
 
-  const body = 'Platform Engineer\n\n' + 'You will run the infrastructure behind our client\'s payments platform, from provisioning to deployment. '.repeat(10);
+  const body = 'Platform Engineer at Example. Build reliable services, support production operations, and improve platform observability. Work with engineering teams on software delivery and incident response.';
+  const pdf = readFileSync(join(ROOT, 'web/tests/fixtures/saved-posting.pdf'));
   const fake = join(root, 'fake-playwright.mjs');
   writeFileSync(fake, `
 const page = {
@@ -45,7 +46,8 @@ const page = {
   async title() { return 'Platform Engineer | Recruiting Partner'; },
   async $eval() { return 'Platform Engineer'; },
   async evaluate() { return ${JSON.stringify(body)}; },
-  async pdf() { return Buffer.from('%PDF-fake posting capture'); },
+  async emulateMedia() {},
+  async pdf() { return Buffer.from(${JSON.stringify(pdf.toString('base64'))}, 'base64'); },
 };
 export const chromium = {
   launch: async () => ({
@@ -83,7 +85,7 @@ export async function resolve(specifier, context, nextResolve) {
   }
 
   const posting = first.json ? join(first.json.outcomeDir, 'posting.pdf') : '';
-  if (first.json?.postingArchived === true && existsSync(posting) && readFileSync(posting, 'utf-8') === '%PDF-fake posting capture') {
+  if (first.json?.postingArchived === true && existsSync(posting) && readFileSync(posting).equals(pdf)) {
     pass('outcome.mjs finds the posting it just archived and keeps it as the record');
   } else {
     fail(`postingArchived ${JSON.stringify(first.json?.postingArchived)}, posting.pdf ${existsSync(posting) ? 'present' : 'missing'}`);

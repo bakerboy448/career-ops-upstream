@@ -58,6 +58,7 @@ append_recovery_record() { [[ -z "\${FAIL_STATE:-}" ]] || return 1; printf '%s\\
 sleep() { :; }
 ${functionCode('update_state_retrying')}
 ${functionCode('has_report_file')}
+${functionCode('report_score')}
 ${functionCode('log_discard')}
 release_report_num() { printf '%s' "$1" > released; }
 is_decimal_number() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
@@ -241,6 +242,12 @@ print_summary
     assert.match(gate, /no report/i);
     assert.match(gate, /evaluate anyway/);
     assert.match(gate, /tab or line break[^.]*with a space/i);
+  });
+
+  check('a score_all company turns the gate off through the runner message, and the prompt honours it', () => {
+    assert.match(gate, /Dealbreaker gate: off/);
+    assert.ok(runner.includes('Dealbreaker gate: off'));
+    assert.match(runner, /company-scope\.mjs" --input "\$INPUT_FILE" --score-all/);
   });
 
   check('the worker prompt hands back the exact skip payload the runner accepts', () => {

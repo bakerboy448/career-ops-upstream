@@ -10,7 +10,7 @@ import { pass, fail, ROOT, SANDBOX_DATA_ROOT } from './helpers.mjs';
 import { join, sep } from 'path';
 import { pathToFileURL } from 'url';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, realpathSync, existsSync, writeFileSync, readFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, realpathSync, existsSync, writeFileSync, readFileSync } from 'fs';
 
 console.log('\nsync-batch-input — pipeline "Pending" -> batch-input.tsv');
 
@@ -286,6 +286,23 @@ try {
     );
   } finally {
     rmSync(extDataRootTmp, { recursive: true, force: true });
+  }
+
+  // ── batch files under the data root win over the checkout ──
+  const dataBatchTmp = realpathSync(mkdtempSync(join(SANDBOX_DATA_ROOT, 'data-batch-')));
+  try {
+    mkdirSync(join(dataBatchTmp, 'batch'));
+    writeFileSync(join(dataBatchTmp, 'batch', 'batch-input.tsv'), '# batch-input\n', 'utf-8');
+    writeFileSync(join(dataBatchTmp, 'batch', 'batch-state.tsv'), 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n1\thttps://data.example/job-1\tcompleted\t-\t-\t1\t4\t-\t0\n', 'utf-8');
+    const dataPipeline = join(dataBatchTmp, 'pipeline.md');
+    writeFileSync(dataPipeline, '## Pending\n- [ ] https://data.example/job-1\n', 'utf-8');
+    const dataResult = runCli(['--pipeline', dataPipeline, '--dry-run'], { CAREER_OPS_ROOT: dataBatchTmp });
+    check(
+      'data-root batch-state.tsv is used for dedupe when present',
+      dataResult.exitCode === 0 && /already in batch-input\.tsv or batch-state\.tsv/.test(dataResult.stdout),
+    );
+  } finally {
+    rmSync(dataBatchTmp, { recursive: true, force: true });
   }
 
   // ── planBatchRows deduplication within single iteration ──

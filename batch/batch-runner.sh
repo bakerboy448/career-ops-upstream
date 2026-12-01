@@ -11,6 +11,7 @@ set -euo pipefail
 #   gemini    — gemini -p
 #   qwen      — qwen -p
 #   grok      — grok -p with --always-approve
+#   codex     — codex exec with a data-root workspace sandbox
 #
 # Only claude supports --strict-mcp-config and --parallel > 1. Claude and grok
 # share the rate-limit/session retry loop. Other CLIs run one attempt.
@@ -56,8 +57,12 @@ if [[ -f "$PROJECT_DIR/path-resolver.mjs" ]]; then
   fi
 fi
 BATCH_DIR="$SCRIPT_DIR"
-INPUT_FILE="$BATCH_DIR/batch-input.tsv"
-STATE_FILE="$BATCH_DIR/batch-state.tsv"
+# Fork: the runner's working files (input, state, logs, tracker additions, locks)
+# live under the data root so they survive a container recreate and stay per-user.
+# SYSTEM files ($BATCH_DIR/batch-prompt.md) stay at the code root.
+BATCH_WORK_DIR="$DATA_ROOT/batch"
+INPUT_FILE="$BATCH_WORK_DIR/batch-input.tsv"
+STATE_FILE="$BATCH_WORK_DIR/batch-state.tsv"
 PROMPT_FILE="$BATCH_DIR/batch-prompt.md"
 # The profile follows CAREER_OPS_PROFILE as well as the data root, like every
 # other reader does through path-resolver.mjs (#5144). Building it from the
@@ -94,9 +99,9 @@ if [[ -n "${CAREER_OPS_PROFILE:-}" && "$PROFILE_RESOLVED" == "true" && ! -f "$PR
   # Say it, instead of silently running with no profile at all.
   echo "WARN: no profile at $PROFILE_FILE (CAREER_OPS_PROFILE); the prompt gets no profile and spend_tier is not taken from it." >&2
 fi
-LOGS_DIR="$BATCH_DIR/logs"
+LOGS_DIR="$BATCH_WORK_DIR/logs"
 DISCARD_LOG="$LOGS_DIR/discard.log"
-TRACKER_DIR="$DATA_ROOT/batch/tracker-additions"
+TRACKER_DIR="$BATCH_WORK_DIR/tracker-additions"
 REPORTS_DIR="$DATA_ROOT/reports"
 # The runner's own bookkeeping (input, state, logs, locks) stays beside the
 # script. reserve-report-num.mjs and merge-tracker.mjs read batch-state.tsv
@@ -108,12 +113,12 @@ export CAREER_OPS_BATCH_STATE="$PROJECT_DIR/batch/batch-state.tsv"
 # Workers run unattended, so nobody can confirm a change to the user's standing
 # rules. modes/_shared.md tells an agent that sees this flag not to write them.
 export CAREER_OPS_HEADLESS=1
-LOCK_FILE="$BATCH_DIR/batch-runner.pid"
-PAUSE_FILE="$BATCH_DIR/batch-runner.paused"
-THROTTLE_FILE="$BATCH_DIR/batch-runner.throttled"
-STATE_LOCK_DIR="$BATCH_DIR/.batch-state.lock"
+LOCK_FILE="$BATCH_WORK_DIR/batch-runner.pid"
+PAUSE_FILE="$BATCH_WORK_DIR/batch-runner.paused"
+THROTTLE_FILE="$BATCH_WORK_DIR/batch-runner.throttled"
+STATE_LOCK_DIR="$BATCH_WORK_DIR/.batch-state.lock"
 STATE_LOCK_PID_FILE="$STATE_LOCK_DIR/pid"
-STATE_LOCK_FLOCK_FILE="$BATCH_DIR/.batch-state.flock"
+STATE_LOCK_FLOCK_FILE="$BATCH_WORK_DIR/.batch-state.flock"
 STATE_LOCK_FLOCK=0
 STATE_LOCK_TIMEOUT_SECONDS=30
 MAIN_PID="${BASHPID:-$$}"
@@ -123,6 +128,7 @@ PARALLEL=""
 DEFAULT_CLAUDE_PARALLEL=3
 DRY_RUN=false
 RETRY_FAILED=false
+SCORE_ALL_IDS=""
 RESUME_PAUSED=false
 START_FROM=0
 SCOPE_COMPANY=""
@@ -130,6 +136,7 @@ MAX_RETRIES=2
 MIN_SCORE=0
 SKIP_PDF=false
 MODE="full"
+LIVENESS_GATE=true
 MODEL=""  # explicit override; otherwise resolved from the profile's spend_tier
 RESOLVED_MODEL=""
 RESOLVED_SPEND_TIER=""
@@ -160,7 +167,7 @@ unless --model overrides it.
 Usage: batch-runner.sh [OPTIONS]
 
 Options:
-  --cli NAME           Agent CLI to use: claude (default), opencode, gemini, qwen, grok
+  --cli NAME           Agent CLI to use: claude (default), opencode, gemini, qwen, grok, codex
   --model NAME         Model for the CLI (e.g. qwen2.5:32b for opencode/ollama).
                        For claude, overrides the tier-resolved model (otherwise
                        the spend_tier in config/profile.yml, or in the file
@@ -184,6 +191,8 @@ Options:
                        (default: 1800; 0 = no limit)
   --mode MODE          Evaluation mode: full (default) or match (condensed single-pass CV match)
   --single-pass        Alias for --mode match
+  --no-liveness-gate   Disable the pre-dispatch liveness check (zero-token gate that
+                       skips a worker on a confirmed-expired posting; default: on)
   --thin-action MODE   What to do when no usable JD text could be fetched (JS-rendered
                        page, empty shell): 'webfetch' (default) spawns the worker and
                        lets it try WebFetch; 'skip' records the offer as skipped with
@@ -276,6 +285,7 @@ while [[ $# -gt 0 ]]; do
       MODE="match"
       shift
       ;;
+    --no-liveness-gate) LIVENESS_GATE=false; shift ;;
     --rate-limit-sleep)
       [[ $# -ge 2 ]] || { echo "ERROR: --rate-limit-sleep requires an argument"; exit 1; }
       RATE_LIMIT_SLEEP="$2"
@@ -403,9 +413,12 @@ trap release_lock EXIT
 
 # Validate prerequisites
 check_prerequisites() {
-  if [[ ! -f "$INPUT_FILE" ]]; then
-    echo "ERROR: $INPUT_FILE not found. Add offers first."
-    exit 1
+  # No input file (or an empty one) means the discover step found no new
+  # offers this run -- a normal daily outcome for a scheduled pipeline, not a
+  # failure. Exit clean so the timer does not flap on quiet days.
+  if [[ ! -f "$INPUT_FILE" || ! -s "$INPUT_FILE" ]]; then
+    echo "No new offers to batch ($INPUT_FILE absent or empty) -- nothing to do."
+    exit 0
   fi
 
   if [[ ! -f "$PROMPT_FILE" ]]; then
@@ -427,7 +440,8 @@ check_prerequisites() {
     gemini)   cli_cmd="gemini" ;;
     qwen)     cli_cmd="qwen" ;;
     grok)     cli_cmd="grok" ;;
-    *) echo "ERROR: Unknown --cli '$CLI'. Supported: claude, opencode, gemini, qwen, grok"; exit 1 ;;
+    codex)    cli_cmd="codex" ;;
+    *) echo "ERROR: Unknown --cli '$CLI'. Supported: claude, opencode, gemini, qwen, grok, codex"; exit 1 ;;
   esac
 
   if ! command -v "$cli_cmd" &>/dev/null; then
@@ -441,13 +455,26 @@ check_prerequisites() {
   fi
 
   # --parallel > 1 and --strict-mcp-config are claude-only. Grok shares the
-  # rate-limit pause, and still runs one worker at a time.
+  # rate-limit pause; grok and the other CLIs run one worker at a time.
   if [[ "$CLI" != "claude" && "$PARALLEL" -gt 1 ]]; then
-    echo "WARN: --parallel >1 is not supported for --cli $CLI (local models run sequentially). Resetting to 1."
+    echo "WARN: --parallel >1 is not supported for --cli $CLI (other CLIs run sequentially). Resetting to 1."
     PARALLEL=1
   fi
 
   mkdir -p "$LOGS_DIR" "$TRACKER_DIR" "$REPORTS_DIR"
+}
+
+# batch-input.tsv is derived from data/pipeline.md Pending. Rebuild it on every
+# run so a stale file can never drive a paid run. Fail closed: no scoring when
+# the rebuild errors. Skipped only when the generator is not shipped alongside
+# this script (minimal test fixtures).
+regenerate_batch_input() {
+  local gen="$SCRIPT_DIR/pipeline-to-batch-input.mjs"
+  [[ -f "$gen" ]] || return 0
+  if ! CAREER_OPS_DATA_DIR="$DATA_ROOT" node "$gen" --prune; then
+    echo "ERROR: could not regenerate $INPUT_FILE from data/pipeline.md; nothing was scored." >&2
+    exit 1
+  fi
 }
 
 # Status/watch mode only needs prior batch state, not worker prerequisites.
@@ -679,7 +706,11 @@ get_status() {
     return
   fi
   local status
-  status=$(awk -F'\t' -v id="$id" '$1 == id { print $3 }' "$STATE_FILE")
+  # exit after the first match: a corrupted/duplicate row sharing this id
+  # would otherwise make awk print one line per match, turning $status into
+  # a multi-line value that silently breaks every caller's comparison
+  # against it.
+  status=$(awk -F'\t' -v id="$id" '$1 == id { print $3; exit }' "$STATE_FILE")
   echo "${status:-none}"
 }
 
@@ -691,8 +722,20 @@ get_retries() {
     return
   fi
   local retries
-  retries=$(awk -F'\t' -v id="$id" '$1 == id { print $9 }' "$STATE_FILE")
-  echo "${retries:-0}"
+  # exit after the first match, same rationale as get_status: a duplicate or
+  # malformed (bare-number) row sharing this id would otherwise make awk
+  # print one line per match, and the embedded newline in that multi-line
+  # value breaks the caller's `$((retries + 1))` arithmetic downstream
+  # (bash: "syntax error in expression (error token is ...)").
+  retries=$(awk -F'\t' -v id="$id" '$1 == id { print $9; exit }' "$STATE_FILE")
+  # Validate before ever handing this to arithmetic: a malformed/short row
+  # (fewer than 9 tab-fields, e.g. a bare "0"/"1" line) leaves $9 empty, and
+  # any other on-disk corruption could leave non-numeric text here.
+  if [[ ! "$retries" =~ ^[0-9]+$ ]]; then
+    [[ -n "$retries" ]] && echo "WARN: non-numeric retries value for offer id=$id in $STATE_FILE; treating as 0" >&2
+    retries=0
+  fi
+  echo "$retries"
 }
 
 # Read spend_tier from $PROFILE_FILE (config/profile.yml, or the file
@@ -827,6 +870,87 @@ log_discard() {
   fi
 }
 
+# Zero-token, pre-dispatch liveness check (see modes/batch.md — Pre-screen
+# gate is the LLM-driven archetype filter; this is the non-LLM companion that
+# runs before ANY worker spends a token). Reuses the same liveness modules
+# check-liveness.mjs drives, cheapest rung first:
+#   1. classifyLiveness() (liveness-core.mjs) against the already-prefetched
+#      JD text, if any -- catches a "Job Not Found" / Workday 404 shell with
+#      zero extra network calls, since the text is already on disk.
+#   2. checkLivenessViaApi() (liveness-api.mjs) -- the no-browser ATS rung.
+#   3. checkUrlLiveness() (liveness-browser.mjs) -- headless Chromium, no
+#      headed fallback (batch workers run in containers with no display).
+# Prints "result|code|reason" on stdout. Any internal failure (Playwright
+# missing, a thrown error) degrades to "uncertain" rather than propagating,
+# so a gate bug can never masquerade as a confirmed-expired posting.
+LIVENESS_GATE_JS='
+(async () => {
+  const fs = require("fs");
+  const path = require("path");
+  const projectDir = process.argv[1];
+  const url = process.argv[2];
+  const jdFile = process.argv[3];
+
+  function emit(result, code, reason) {
+    const safeReason = String(reason == null ? "" : reason).replace(/[\r\n\t|]/g, " ");
+    process.stdout.write(`${result}|${code}|${safeReason}\n`);
+  }
+
+  try {
+    if (jdFile && fs.existsSync(jdFile)) {
+      const text = fs.readFileSync(jdFile, "utf-8");
+      if (text.trim().length > 0) {
+        const { classifyLiveness } = await import(path.join(projectDir, "liveness-core.mjs"));
+        const verdict = classifyLiveness({ bodyText: text, requestedUrl: url, finalUrl: url });
+        if (verdict.result === "expired") {
+          emit(verdict.result, verdict.code, verdict.reason);
+          return;
+        }
+      }
+    }
+
+    const { checkLivenessViaApi } = await import(path.join(projectDir, "liveness-api.mjs"));
+    const apiResult = await checkLivenessViaApi(url);
+    if (apiResult) {
+      emit(apiResult.result, apiResult.code, apiResult.reason);
+      return;
+    }
+
+    let chromium, checkUrlLiveness, newLivenessPage;
+    try {
+      ({ chromium } = await import("playwright"));
+      ({ checkUrlLiveness, newLivenessPage } = await import(path.join(projectDir, "liveness-browser.mjs")));
+    } catch (err) {
+      emit("uncertain", "gate_no_playwright", "liveness gate: Playwright unavailable, worker will decide");
+      return;
+    }
+
+    let browser;
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await newLivenessPage(browser);
+      const verdict = await checkUrlLiveness(page, url);
+      emit(verdict.result, verdict.code, verdict.reason);
+    } finally {
+      if (browser) { try { await browser.close(); } catch {} }
+    }
+  } catch (err) {
+    emit("uncertain", "gate_error", `liveness gate error: ${err && err.message ? err.message : err}`);
+  }
+})();
+'
+
+# cd into $PROJECT_DIR first: the liveness-*.mjs modules are SYSTEM files that
+# always live there (even when $DATA_ROOT differs in the multi-user
+# container), and `node -e` resolves a bare "playwright" import against the
+# invoking process's cwd, not the script's own location -- without the cd,
+# a caller whose cwd is $DATA_ROOT would fail to resolve the package and
+# the gate would (safely, but needlessly) fall open on every offer.
+check_posting_liveness() {
+  local url="$1" jd_file="$2"
+  ( cd "$PROJECT_DIR" && node -e "$LIVENESS_GATE_JS" "$PROJECT_DIR" "$url" "$jd_file" ) 2>/dev/null
+}
+
 
 # Zero-token liveness gate (--liveness-gate). Runs check-liveness.mjs on one URL
 # without recording anything, and prints the reason and returns 3 only when it
@@ -868,6 +992,20 @@ STATE_FILE_MODE=$(printf '%o' "$(( 0666 & ~0$(umask) ))")
 update_state_unlocked() {
   local id="$1" url="$2" status="$3" started="$4" completed="$5" report_num="$6" score="$7" error="$8" retries="$9"
 
+  # Refuse to write a garbage row: every real caller supplies a numeric id,
+  # a url, and a status (unused fields use the literal "-", never empty).
+  # A row missing any of these came from a corrupted/truncated upstream
+  # record (e.g. a recovery-record file interrupted mid-write, see
+  # append_recovery_record/reconcile_recovery_records) -- writing it whole
+  # would plant a bare/garbage row that later confuses every id-keyed
+  # lookup (get_status/get_retries) scanning this file. Write nothing
+  # instead; the caller (update_state_retrying / reconcile_one) already
+  # treats a non-zero return as "not persisted yet, retry or recover".
+  if [[ ! "$id" =~ ^[0-9]+$ || -z "$url" || -z "$status" ]]; then
+    echo "ERROR: refusing to write malformed state row (id='$id' url='$url' status='$status') -- discarding" >&2
+    return 1
+  fi
+
   # batch-state.tsv is tab-separated with one row per line -- a literal tab,
   # newline, or carriage return inside $error (e.g. from a worker's raw error
   # text, or JSON.parse unescaping \n/\r/\t in a caller upstream) would split
@@ -900,9 +1038,22 @@ update_state_unlocked() {
   # left -- `retries` became the error text and the retry counter was lost.
   # Read the line raw and split on \x1f after translating the tabs, as
   # reconcile_recovery_records does.
+  local sline
   while IFS= read -r sline; do
     IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
     [[ "$sid" == "id" ]] && continue  # skip header
+    # Drop, don't heal: a line with fewer than 9 tab-fields (a bare "0"/"1"
+    # row from prior corruption) leaves $sretries empty -- every genuine row
+    # always carries a numeric retries count, never empty, so an empty
+    # $sretries proves this line is structurally incomplete. Re-emitting it
+    # (even reformatted with the missing tabs added back) would keep a
+    # garbage id in the file forever, matching future $1==id lookups and
+    # corrupting them. Skipping it here means one bad row heals itself out
+    # of existence the next time ANY offer's state is updated.
+    if [[ -z "$sretries" || ! "$sid" =~ ^[0-9]+$ ]]; then
+      echo "WARN: dropping malformed state row for id='$sid' while rewriting $STATE_FILE" >&2
+      continue
+    fi
     if [[ "$sid" == "$id" ]]; then
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" >> "$tmp"
@@ -943,7 +1094,7 @@ update_state() {
 # single-threaded, before any worker spawns) merges each record into
 # $STATE_FILE and deletes its file only on success — there is no
 # rewrite-and-rename step, so nothing here needs cross-filesystem atomicity.
-RECOVERY_DIR="$BATCH_DIR/batch-state-recovery.d"
+RECOVERY_DIR="$BATCH_WORK_DIR/batch-state-recovery.d"
 
 append_recovery_record() {
   local id="$1" url="$2" status="$3" started="$4" completed="$5" report_num="$6" score="$7" error="$8" retries="$9"
@@ -1255,6 +1406,20 @@ quarantine_attempt_artifacts() {
   shopt -u nullglob
 }
 
+# Print the numeric score from the report's "**Score:** X/5" header, or "-".
+# Fallback for a worker that wrote its report but ended without the fenced
+# JSON result block (Haiku does this), so the JSON parse yields no score.
+report_score() {
+  local report_num="$1" f s
+  for f in "$REPORTS_DIR/${report_num}"-*.md; do
+    [[ -e "$f" ]] || continue
+    [[ "$f" == *-RESERVED.md ]] && continue
+    s=$(sed -n 's/^\*\*Score:\*\*[[:space:]]*\([0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\)\/5.*/\1/p' "$f" | head -n 1)
+    if [[ -n "$s" ]]; then printf '%s\n' "$s"; return 0; fi
+  done
+  printf '%s\n' "-"
+}
+
 # Retry wrapper — same rationale as update_state_retrying above. A bare
 # `x=$(reserve_report_num ...)` under `set -e` kills the worker subshell
 # silently on a single lock-timeout; this retries and logs instead.
@@ -1311,6 +1476,40 @@ process_offer() {
     MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && jd_file="$(cygpath -m "$jd_file")" ;;
   esac
 
+  # `local:jds/<file>.md` rows (Apify results whose actor returned the full
+  # description) carry their JD in the data root. Load it into $jd_file so every
+  # fetch step below (all gated on an empty $jd_file) is skipped, and skip the
+  # liveness gate, which has no remote page to check.
+  local jd_is_local=false
+  if [[ "$url" == local:jds/* ]]; then
+    jd_is_local=true
+    local local_rel="${url#local:}"
+    if [[ "$local_rel" != *..* && -f "$DATA_ROOT/$local_rel" ]]; then
+      # strip the YAML frontmatter, keep the posting text
+      awk 'NR==1 && $0=="---"{fm=1; next} fm && $0=="---"{fm=0; next} !fm' "$DATA_ROOT/$local_rel" > "$jd_file"
+    fi
+  fi
+
+  # Some boards render the JD client-side, so curl/WebFetch only get the JS shell
+  # (empty JD). browser-extract renders them (Workday via its public CXS JSON API,
+  # ADP recruitment via headless Chromium), so use it directly and skip the curl
+  # prefetch when it works.
+  # browser_extract_attempted tracks whether this offer already paid the
+  # headless-Chromium cost, so the generic thin-content fallback below never
+  # fires twice for the same domain (Workday/ADP already had their shot here).
+  local browser_extract_attempted=false
+  if [[ "$url" == *.myworkdayjobs.com/* \
+     || "$url" == *workforcenow.adp.com/*recruitment* \
+     || "$url" == *recruiting.adp.com/* ]]; then
+    browser_extract_attempted=true
+    node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd 2>/dev/null \
+      | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).text||"")}catch{}})' \
+      > "$jd_file" 2>/dev/null || : > "$jd_file"
+    if [[ -s "$jd_file" ]]; then
+      echo "    ✓ JD prefetch: browser-extract ($(wc -w < "$jd_file" | tr -d ' ') words)"
+    fi
+  fi
+
   # Pre-populate $jd_file with a static curl fetch so the worker reads HTML
   # directly instead of always falling through to WebFetch (#2492). WebFetch is
   # unreliable on JS-rendered boards (Phenom, Workday, iCIMS) because it hits
@@ -1330,7 +1529,7 @@ process_offer() {
   local jd_rescue_closed_note=""
   local jd_raw_file=""
   local curl_status=0
-  if command -v curl >/dev/null 2>&1; then
+  if [[ ! -s "$jd_file" ]] && command -v curl >/dev/null 2>&1; then
     # Reject loopback, link-local, private-network and cloud-metadata
     # destinations before curl connects, on every redirect hop.
     # --proto/--proto-redir restrict schemes, not destination addresses.
@@ -1449,9 +1648,70 @@ process_offer() {
         fi
       fi
       rm -f "$jd_raw_file"
+
+      # A page can clear the word-count bar on pure nav/footer/legal
+      # boilerplate rather than real JD text (verified on sofi.com: its
+      # redirect target is a generic /careers/job/ shell carrying ~1100 words
+      # of site-wide nav and loan-disclosure copy, no JD content at all). Word
+      # count alone can't tell that apart from a real JD, so content clearing
+      # the bar also needs at least one JD-structural signal phrase before
+      # it's trusted. This list is tuned against real content, not guessed:
+      # single generic words like "requirements"/"experience"/"benefits"/
+      # "apply" false-positive on sofi's own shell ("underwriting
+      # requirements", "years of professional experience" in a loan
+      # disclosure, an "Apply now" nav link), so the list favors compound
+      # JD-section phrasing those don't produce by accident, verified
+      # 2026-09-01 against both the sofi shell (zero matches) and real JD
+      # prose (multiple matches).
+      local jd_has_signal=1
+      if [[ "$jd_prefetch_words" -ge "$prefetch_min_words" ]]; then
+        jd_has_signal=$(node -e "
+          const fs = require('fs');
+          try {
+            const text = fs.readFileSync(process.argv[1], 'utf-8');
+            const signal = /responsibilities|qualifications|compensation|\bsalary\b|what you.?ll do|what you will do|about (the|this) (role|job|position)|job description|who you are|job requirements|years of experience|we.?re looking for|we are looking for/i;
+            process.stdout.write(signal.test(text) ? '1' : '0');
+          } catch (e) { process.stdout.write('0'); }
+        " "$jd_file" 2>/dev/null) || jd_has_signal=0
+        jd_has_signal="${jd_has_signal//[^01]/}"
+        jd_has_signal="${jd_has_signal:-0}"
+      fi
+
+      local thin_reason=""
       if [[ "$jd_prefetch_words" -lt "$prefetch_min_words" ]]; then
-        : > "$jd_file"
-        echo "    ℹ️  JD prefetch: thin content (${jd_prefetch_words} words) — worker will WebFetch"
+        thin_reason="thin content (${jd_prefetch_words} words)"
+      elif [[ "$jd_has_signal" != "1" ]]; then
+        thin_reason="junk shell (${jd_prefetch_words} words, no JD signal)"
+      fi
+
+      if [[ -n "$thin_reason" ]]; then
+        # curl only got a JS shell, or a junk-but-wordy shell (generic JS-SPA
+        # board: sofi.com, iCIMS, Phenom, etc. -- not already covered by the
+        # Workday/ADP fast path above). Retry with browser-extract before
+        # giving up to WebFetch. Longer timeout than the fast-path call: 45s
+        # vs the 15s default, since sofi.com's Chromium render times out at
+        # the default (verified 2026-09-01 -- `--timeout 45000` pulls the
+        # real JD, 15000 does not).
+        if [[ "$browser_extract_attempted" != "true" ]]; then
+          browser_extract_attempted=true
+          : > "$jd_file"
+          node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd --timeout 45000 2>/dev/null \
+            | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).text||"")}catch{}})' \
+            > "$jd_file" 2>/dev/null || : > "$jd_file"
+          local jd_fallback_words=0
+          jd_fallback_words=$(wc -w < "$jd_file" | tr -d ' ')
+          jd_fallback_words="${jd_fallback_words//[^0-9]/}"
+          jd_fallback_words="${jd_fallback_words:-0}"
+          if [[ "$jd_fallback_words" -ge "$prefetch_min_words" ]]; then
+            echo "    ✓ JD prefetch: browser-extract fallback (${jd_fallback_words} words) after ${thin_reason}"
+          else
+            : > "$jd_file"
+            echo "    ℹ️  JD prefetch: ${thin_reason}, browser-extract fallback also thin (${jd_fallback_words}w) — worker will WebFetch"
+          fi
+        else
+          : > "$jd_file"
+          echo "    ℹ️  JD prefetch: ${thin_reason} — worker will WebFetch"
+        fi
       else
         echo "    ℹ️  JD prefetch: ${jd_prefetch_words} words written to JD file"
       fi
@@ -1501,6 +1761,15 @@ process_offer() {
     fi
     rm -f "$jd_api_tmp"
   fi
+
+  # Defensive: $retries must be a plain integer before arithmetic. A
+  # corrupted/duplicate STATE_FILE row sharing this id previously made
+  # get_retries() return multi-line output here, and bash's `$(( ))` on a
+  # multi-token value crashed the whole run with "syntax error in
+  # expression (error token is ...)" (root cause of the Sep 2026
+  # batch-state.tsv corruption). get_retries() itself is now validated
+  # too; this is belt-and-suspenders at the actual crash site.
+  [[ "$retries" =~ ^[0-9]+$ ]] || retries=0
 
   # --thin-action: no usable JD text after the static fetch and the ATS API
   # fallback (a JS-rendered page, an empty shell, a failed fetch). The default,
@@ -1594,6 +1863,48 @@ process_offer() {
     return 0
   fi
 
+  # Liveness gate: a worker that only discovers "JD file contained a 'Job Not
+  # Found' page / HTTP 404" still burns a full claude -p call to say so (18 of
+  # 67 failures in one run were exactly this). Only a definite EXPIRED verdict
+  # skips the worker -- uncertain/error/timeout fall through to the normal
+  # path unchanged (fail open), so a liveness-gate false positive can never
+  # cost a real offer.
+  if [[ "$LIVENESS_GATE" == "true" && "$jd_is_local" != "true" ]]; then
+    local liveness_line liveness_result liveness_code liveness_reason
+    liveness_line=$(check_posting_liveness "$url" "$jd_file")
+    IFS='|' read -r liveness_result liveness_code liveness_reason <<< "$liveness_line"
+    if [[ "$liveness_result" == "expired" ]]; then
+      local completed_at
+      completed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      echo "    ⏭️  Liveness gate: ${liveness_reason:-posting expired} (${liveness_code:-expired}) — skipping worker (zero tokens)"
+      if [[ "$liveness_code" == "insufficient_content" ]]; then
+        # A thin page is a failed fetch, not proof the posting is gone: record it as
+        # failed with the reason so it stays visible and retryable.
+        if (( retries < MAX_RETRIES )); then
+          retries=$((retries + 1))
+        fi
+        update_state_retrying "$id" "$url" "failed" "$started_at" "$completed_at" "$report_num" "-" "JD fetch failed: ${liveness_reason:-insufficient content}" "$retries" || true
+      else
+        update_state_retrying "$id" "$url" "skipped" "$started_at" "$completed_at" "$report_num" "-" "expired posting (liveness pre-check, zero-token): ${liveness_code:-expired}" "$retries" || true
+        log_discard "$id" "$url" "expired posting (liveness pre-check, zero-token): ${liveness_reason:-$liveness_code}"
+      fi
+      release_report_num "$report_num"
+      rm -f "$jd_file"
+      return 0
+    fi
+  fi
+
+  # Keep the JD text. $jd_file is deleted after the run, so this is the only
+  # point where the fetched posting can be saved to jds/ (jd-store.mjs fills
+  # company, pay and the rest from the offer's scan-history row). Best effort:
+  # a failed save never changes the batch outcome.
+  if [[ -s "$jd_file" && "$jd_is_local" != "true" && -f "$PROJECT_DIR/jd-store.mjs" ]]; then
+    local jd_saved
+    if jd_saved=$(cd "$PROJECT_DIR" && node jd-store.mjs --url "$url" --file "$jd_file" 2>/dev/null); then
+      echo "    ✓ JD saved: $jd_saved"
+    fi
+  fi
+
   # Build the prompt with placeholders replaced
   local prompt
   if [[ "${MODE:-full}" == "match" ]]; then
@@ -1609,11 +1920,16 @@ process_offer() {
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"
+  # portals.yml `score_all: true` company: the candidate asked for a full report
+  # on every posting, so the worker skips the Step 1.6 gate for this job.
+  if [[ "$SCORE_ALL_IDS" == *" $id "* ]]; then
+    prompt="$prompt Dealbreaker gate: off (this company is score_all in portals.yml). Skip Step 1.6, write the full report and score, and state each hard rule the posting breaks in the report summary."
+  fi
 
   local log_file="$LOGS_DIR/${report_num}-${id}.log"
 
   # Prepare system prompt with placeholders resolved
-  local resolved_prompt="$BATCH_DIR/.resolved-prompt-${id}.md"
+  local resolved_prompt="$BATCH_WORK_DIR/.resolved-prompt-${id}.md"
   # Resolve placeholders to STABLE labels, not per-offer values: the concrete
   # URL / JD file / report number / date / batch ID travel in the per-job user
   # prompt built above. Keeping the system prompt byte-identical across offers
@@ -1705,17 +2021,55 @@ process_offer() {
     } >> "$resolved_prompt"
   fi
 
+  # When the DATA root differs from the code root (multi-user container, or the
+  # host auto-pipeline with CAREER_OPS_ROOT set), the worker runs with cwd =
+  # DATA_ROOT so USER files resolve there, but batch-prompt.md also names SYSTEM
+  # files (modes/*, templates/*, node *.mjs) by relative paths. Tell the worker
+  # where each layer lives so those references resolve to the code root. Emitted
+  # only when the split is active, so single-user prompts stay byte-identical.
+  if [[ "$DATA_ROOT" != "$PROJECT_DIR" ]]; then
+    {
+      printf '\n\n---\n\n'
+      printf '## PATHS (system vs user layer)\n\n'
+      printf 'career-ops SYSTEM files live under %s: every baked mode (e.g. %s/modes/oferta.md, %s/modes/_shared.md), %s/templates/, and every *.mjs script (run scripts as `node %s/<name>.mjs`). Your WORKING DIRECTORY is the user data root and holds ONLY their files: cv.md, article-digest.md, config/profile.yml, the user modes modes/_profile.md / modes/_custom.md / modes/_brief.md, data/, reports/, output/, batch/tracker-additions/. When batch-prompt.md or a mode names a SYSTEM file by a bare or relative path (e.g. `templates/states.yml`, `modes/pipeline.md`, `node generate-pdf.mjs`), resolve it under %s; resolve USER files in your working directory. Write only inside your working directory.\n' \
+        "$PROJECT_DIR" "$PROJECT_DIR" "$PROJECT_DIR" "$PROJECT_DIR" "$PROJECT_DIR" "$PROJECT_DIR"
+      printf '\n'
+    } >> "$resolved_prompt"
+  fi
+
   # Build the launch command for the configured CLI.
   # For claude the model is resolved once per run from spend_tier unless --model
   # was passed; other CLIs take --model verbatim. Building claude's command in an
   # array keeps quoting safe regardless.
-  # --strict-mcp-config (with no --mcp-config) starts workers with no MCP
-  # servers: they only evaluate offers and need none. Without it each parallel
-  # worker inherits the parent session's MCP (e.g. Playwright) and they deadlock
-  # fighting over the single shared browser when --parallel > 1 (issue #506).
-  local -a claude_args=(-p --dangerously-skip-permissions --strict-mcp-config)
+  # --strict-mcp-config ignores the parent session's MCP servers: inheriting them
+  # made parallel workers deadlock on one shared browser (issue #506). Each worker
+  # instead gets its OWN headless Playwright MCP (--isolated = private in-memory
+  # profile) for JD fetching, and WebFetch is disallowed because it returns the
+  # JS shell or a landing page on SPA boards. Chromium is the one the image
+  # already ships, resolved by the repo's playwright package. Without the MCP
+  # package (dev checkout) workers fall back to no MCP + WebFetch as before.
+  # JSON output carries the usage and cost; claude-json-log.mjs turns it back
+  # into the plain worker log and appends a Token breakdown block for
+  # aggregate-tokens.mjs. Plain-text output left claude token telemetry empty.
+  local -a claude_args=(-p --output-format json --dangerously-skip-permissions --strict-mcp-config)
+  local pw_mcp_cli="$PROJECT_DIR/node_modules/@playwright/mcp/cli.js" pw_chrome=""
+  if [[ -f "$pw_mcp_cli" ]]; then
+    pw_chrome=$(cd "$PROJECT_DIR" && node -p 'require("playwright").chromium.executablePath()' 2>/dev/null || true)
+  fi
+  if [[ -n "$pw_chrome" && -x "$pw_chrome" ]]; then
+    claude_args+=(--mcp-config "$(node -e '
+      process.stdout.write(JSON.stringify({ mcpServers: { playwright: { command: "node",
+        args: [process.argv[1], "--headless", "--isolated", "--no-sandbox", "--browser", "chromium", "--executable-path", process.argv[2]] } } }));
+    ' "$pw_mcp_cli" "$pw_chrome")" --disallowedTools WebFetch)
+  fi
   if [[ -n "$RESOLVED_MODEL" ]]; then
     claude_args+=(--model "$RESOLVED_MODEL")
+  fi
+  # Worker runs with cwd = DATA_ROOT (below), so grant it read access to the code
+  # root too — the paths note above points system-file reads/runs there. Only when
+  # the split is active, so single-user invocation is unchanged.
+  if [[ "$DATA_ROOT" != "$PROJECT_DIR" ]]; then
+    claude_args+=(--add-dir "$PROJECT_DIR")
   fi
   claude_args+=(--append-system-prompt-file "$resolved_prompt" "$prompt")
 
@@ -1757,7 +2111,20 @@ process_offer() {
     exit_code=0
     case "$CLI" in
       claude)
-        run_worker claude "${claude_args[@]}" > "$log_file" 2>&1 || exit_code=$?
+        # cwd = the user's DATA root so the worker's relative reads/writes (cv.md,
+        # reports/, batch/tracker-additions/, data/) land in the user's mount; system
+        # files are reached via the code-root paths note + --add-dir. A subshell keeps
+        # batch-runner's own cwd (and its $PROJECT_DIR script calls) unchanged. Only
+        # when the split is active, so single-root runs call claude directly.
+        local claude_raw="$log_file.raw"
+        if [[ "${DATA_ROOT:-}" != "${PROJECT_DIR:-}" ]]; then
+          ( cd "$DATA_ROOT" && run_worker claude "${claude_args[@]}" ) > "$claude_raw" 2>&1 || exit_code=$?
+        else
+          run_worker claude "${claude_args[@]}" > "$claude_raw" 2>&1 || exit_code=$?
+        fi
+        node "${SCRIPT_DIR:-.}/claude-json-log.mjs" "$claude_raw" "$log_file" "${RESOLVED_MODEL:-}" 2>/dev/null \
+          || cp "$claude_raw" "$log_file"
+        rm -f "$claude_raw"
         ;;
       opencode)
         if command -v opencode &>/dev/null; then
@@ -1774,6 +2141,61 @@ process_offer() {
         ;;
       grok)
         run_worker grok --always-approve --output-format plain ${model_args[@]+"${model_args[@]}"} -p "$full_prompt" > "$log_file" 2>&1 || exit_code=$?
+        ;;
+      codex)
+        local codex_attempt codex_tmp codex_final codex_console="$log_file.console" codex_events codex_policy codex_var
+        local -a codex_env
+        codex_attempt=$(mktemp -d "${TMPDIR:-/tmp}/career-codex.XXXXXXXX") || return 1
+        codex_attempt=$(cd "$codex_attempt" && pwd -P)
+        codex_tmp=$(mktemp -d "${TMPDIR:-/tmp}/career-codex-work.XXXXXXXX") || { rm -rf "$codex_attempt"; return 1; }
+        codex_tmp=$(cd "$codex_tmp" && pwd -P)
+        codex_final="$codex_attempt/final"
+        codex_events="$codex_attempt/events"
+        if [[ "$DATA_ROOT" == "$PROJECT_DIR" ]]; then
+          echo "Codex requires separate code and data roots" > "$log_file"
+          rm -rf "$codex_attempt" "$codex_tmp"
+          exit_code=1
+        elif [[ ! -f "${CAREER_OPS_CODEX_GRANT_DIR:-}/auth.json" ]]; then
+          echo "Codex grant is unavailable in CAREER_OPS_CODEX_GRANT_DIR" > "$log_file"
+          rm -rf "$codex_attempt" "$codex_tmp"
+          exit_code=1
+        else
+          ln -s "${CAREER_OPS_CODEX_GRANT_DIR}/auth.json" "$codex_attempt/auth.json"
+          codex_policy=$(node -e 'const fs=require("fs"), path=require("path"); const [code,data,attempt,tmp]=process.argv.slice(1).map(p=>fs.realpathSync(p)); const mounts=fs.readFileSync("/proc/self/mountinfo","utf8").split("\n").filter(Boolean).map(line=>line.split(" ")[4].replace(/\\([0-7]{3})/g,(_,n)=>String.fromCharCode(parseInt(n,8)))); const entries=fs.readdirSync(code,{withFileTypes:true}).filter(e=>!e.name.startsWith(".") && !["shared","codex-grant"].includes(e.name) && !e.isSymbolicLink()).map(e=>path.join(code,e.name)).filter(p=>p!==data && !data.startsWith(p+"/") && !mounts.some(m=>m===p || m.startsWith(p+"/"))); const rules=entries.map(p=>`${JSON.stringify(p)}="read"`); if (fs.existsSync("/ms-playwright")) rules.push(`${JSON.stringify(fs.realpathSync("/ms-playwright"))}="read"`); rules.push(`${JSON.stringify(data)}="write"`,`${JSON.stringify(attempt)}="read"`,`${JSON.stringify(tmp)}="write"`); console.log(`permissions.career.filesystem={":root"="deny",":minimal"="read",${rules.join(",")}}`)' "$PROJECT_DIR" "$DATA_ROOT" "$codex_attempt" "$codex_tmp") || exit_code=$?
+          if [[ $exit_code -eq 0 ]]; then
+            codex_env=("PATH=$PATH" "HOME=$codex_attempt" "CODEX_HOME=$codex_attempt" "TMPDIR=$codex_tmp" "CAREER_OPS_ROOT=$DATA_ROOT" "CAREER_OPS_DATA_DIR=$DATA_ROOT" "CAREER_OPS_BATCH_STATE=$STATE_FILE" "CAREER_OPS_HEADLESS=1")
+            for codex_var in HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR LANG LC_ALL TZ NODE_USE_ENV_PROXY PLAYWRIGHT_BROWSERS_PATH CAREER_OPS_TRUST_PROXY_EGRESS CAREER_OPS_PROFILE CAREER_OPS_TRACKER CAREER_OPS_PDF_SHARED CAREER_OPS_PDF_SOCKET CAREER_OPS_PDF_INDEX CAREER_OPS_PDF_BROWSER_ROOT; do
+              [[ -v "$codex_var" ]] && codex_env+=("$codex_var=${!codex_var}")
+            done
+            ( cd "$DATA_ROOT" && run_worker env -i "${codex_env[@]}" codex exec \
+              --strict-config --ignore-user-config --ephemeral --skip-git-repo-check --json \
+              -c 'approval_policy="never"' -c 'default_permissions="career"' -c "$codex_policy" \
+              -c 'permissions.career.network.enabled=true' -c 'mcp_servers={}' -c 'agents.enabled=false' \
+              -c 'features.apps=false' -c 'features.plugins=false' -c 'features.remote_plugin=false' \
+              -c 'features.browser_use=false' -c 'features.computer_use=false' -c 'features.multi_agent_v2=false' \
+              -c 'features.browser_use_external=false' -c 'features.browser_use_full_cdp_access=false' \
+              -c 'features.in_app_browser=false' -c 'features.skill_mcp_dependency_install=false' \
+              -c 'history.persistence="none"' -c 'forced_login_method="chatgpt"' \
+              -c 'cli_auth_credentials_store="file"' -c 'suppress_unstable_features_warning=true' \
+              --output-last-message "$codex_final" \
+              ${model_args[@]+"${model_args[@]}"} "$full_prompt" ) > "$codex_events" 2> "$codex_console" || exit_code=$?
+            if [[ $exit_code -eq 0 ]] && ! node -e 'const fs=require("fs"); try { const rows=fs.readFileSync(process.argv[1],"utf8").split(/\r?\n/).filter(Boolean).map(JSON.parse); const done=rows.filter(r=>r.type==="turn.completed"); if (rows.some(r=>!r || typeof r.type!=="string" || r.type==="error" || r.type==="turn.failed") || done.length!==1 || !["input_tokens","output_tokens"].every(k=>Number.isSafeInteger(done[0].usage?.[k]) && done[0].usage[k]>=0)) process.exit(1); } catch { process.exit(1); }' "$codex_events"; then
+              echo "Codex event stream did not contain one completed turn with valid usage" >> "$codex_console"
+              exit_code=1
+            fi
+          fi
+          if [[ $exit_code -eq 0 && -s "$codex_final" ]]; then
+            cp "$codex_final" "$log_file"
+          else
+            cp "$codex_console" "$log_file" 2>/dev/null || :
+            cat "$codex_events" >> "$log_file" 2>/dev/null || :
+            if [[ $exit_code -eq 0 ]]; then
+              echo "Codex finished without a final message" >> "$log_file"
+              exit_code=1
+            fi
+          fi
+          rm -rf "$codex_attempt" "$codex_tmp"
+        fi
         ;;
     esac
 
@@ -1974,6 +2396,10 @@ process_offer() {
       fi
     fi
 
+    if [[ "$score" == "-" && -n "$report_num" && "$report_num" != "-" ]]; then
+      score=$(report_score "$report_num")
+    fi
+
     # A human gate is not a failure or a successful evaluation (#4359).
     # Keep it out of retries and release the unused report reservation.
     if [[ "$parsed_status" == "needs_confirmation" ]]; then
@@ -2005,7 +2431,6 @@ process_offer() {
         if [[ -f "$tracker_artifact" ]]; then
           mv "$tracker_artifact" "$quarantine_dir/$id-tracker.tsv"
         fi
-        local report_artifact
         for report_artifact in ${report_artifacts[@]+"${report_artifacts[@]}"}; do
           mv "$report_artifact" "$quarantine_dir/$id-${report_artifact##*/}"
         done
@@ -2112,7 +2537,23 @@ process_offer() {
     # report: it is created before the worker runs, so an unfiltered glob
     # matches it and the guard is defeated every single time (found 2026-09-22:
     # 16 no-op workers recorded as "completed" with score "-").
-    if ! has_report_file "$report_num"; then
+    # A plain glob loop, not compgen (see has_report_file). A same-numbered
+    # report from another offer must not satisfy this one: a candidate whose
+    # **URL:** line names a different posting is skipped. A report with no
+    # **URL:** line cannot be told apart, so it still counts.
+    local -a report_matches=()
+    local report_candidate
+    shopt -s nullglob
+    for report_candidate in "$REPORTS_DIR/${report_num}-"*.md; do
+      [[ "$report_candidate" == *-RESERVED.md ]] && continue
+      if grep -q '^\*\*URL:\*\*' "$report_candidate" 2>/dev/null \
+        && ! grep -qxF -- "**URL:** $url" "$report_candidate" 2>/dev/null; then
+        continue
+      fi
+      report_matches+=("$report_candidate")
+    done
+    shopt -u nullglob
+    if (( ${#report_matches[@]} == 0 )); then
       if (( retries < MAX_RETRIES )); then
         retries=$((retries + 1))
       fi
@@ -2120,6 +2561,17 @@ process_offer() {
       release_report_num "$report_num"
       echo "    ❌ Failed (no report file on disk, attempt $retries)"
       return 0
+    fi
+
+    # The scanner's ATS salary field (carried in notes as ats_comp=...) fills
+    # comp_* when the worker found no JD figure. Best effort: never fails the offer.
+    if [[ "${notes:-}" == *ats_comp=* ]]; then
+      local ats_comp="${notes#*ats_comp=}"
+      ats_comp="${ats_comp%%;*}"
+      local report_file
+      for report_file in "${report_matches[@]}"; do
+        node "$PROJECT_DIR/backfill-comp.mjs" --apply --file "$report_file" --ats "$ats_comp" 2>/dev/null || true
+      done
     fi
 
     # Check min-score gate
@@ -2411,6 +2863,7 @@ main() {
     exit 0
   fi
 
+  regenerate_batch_input
   check_prerequisites
 
   resolve_worker_model
@@ -2472,6 +2925,12 @@ main() {
     fi
     scope_ids=" $(echo "$scope_ids" | tr '\n' ' ') "
     echo "Scope: company=$SCOPE_COMPANY ($(echo "$scope_ids" | wc -w | tr -d ' ') matching row(s))"
+  fi
+
+  # score_all companies in portals.yml: resolved once, read by process_offer.
+  if [[ -f "$DATA_ROOT/portals.yml" ]]; then
+    SCORE_ALL_IDS=$(node "$BATCH_DIR/company-scope.mjs" --input "$INPUT_FILE" --score-all "$DATA_ROOT/portals.yml" 2>/dev/null | tr '\n' ' ') || SCORE_ALL_IDS=""
+    [[ -n "$SCORE_ALL_IDS" ]] && SCORE_ALL_IDS=" $SCORE_ALL_IDS"
   fi
 
   while IFS=$'\t' read -r id url source notes; do

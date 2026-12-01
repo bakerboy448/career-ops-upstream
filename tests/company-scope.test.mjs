@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, cpSync 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
-import { requestedLabels, companyOfNotes, companyOfUrl, matchesCompany, idsForCompanies } from '../batch/company-scope.mjs';
+import { requestedLabels, companyOfNotes, companyOfUrl, matchesCompany, idsForCompanies, scoreAllIds } from '../batch/company-scope.mjs';
 import { normalizeCompany } from '../tracker-utils.mjs';
 
 console.log('\nbatch/company-scope.mjs — --company scope');
@@ -32,6 +32,19 @@ eq('matches by URL when the notes are empty', idsForCompanies(TSV, 'initech'), [
 eq('several names, file order kept', idsForCompanies(TSV, 'initech, globex'), ['2', '3']);
 eq('no match gives no ids', idsForCompanies(TSV, 'nonesuch'), []);
 eq('matchesCompany with no wanted names accepts everything', matchesCompany({ url: 'u', notes: 'n' }, []), true);
+
+const PORTALS = [
+  'tracked_companies:',
+  '  - name: Globex Inc.',
+  '    score_all: true',
+  '  - name: Acme',
+  '  - name: Initech',
+  '    score_all: false',
+  '',
+].join('\n');
+eq('score_all companies pick their rows only', scoreAllIds(TSV, PORTALS), ['2']);
+eq('no score_all company gives no ids', scoreAllIds(TSV, 'tracked_companies:\n  - name: Acme\n'), []);
+eq('empty portals gives no ids', scoreAllIds(TSV, ''), []);
 
 // A shared ATS host names the platform, not the employer (follow-up to #5526).
 eq('a shared ATS domain is left out of the URL text', companyOfUrl('https://acme.wd5.myworkdayjobs.com/External/job/1'), 'acme.wd5 /External/job/1 ');
