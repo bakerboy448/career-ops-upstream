@@ -54,10 +54,12 @@ append_recovery_record() {
 sleep() { :; }
 ${functionCode('update_state_retrying')}
 ${functionCode('has_report_file')}
+${functionCode('report_score')}
 release_report_num() { printf '%s' "$1" > released; }
 is_decimal_number() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
 handle_result() {
   local id=1 url=https://jobs.example.test/1 started_at=start completed_at=end report_num=042 retries=0
+  local notes="\${TEST_NOTES:-}" PROJECT_DIR="${ROOT.replace(/\\/g, '/')}"
 ${resultCode}
 }
 handle_result
@@ -87,6 +89,18 @@ handle_result
     assert.equal(existsSync(join(work, 'logs/quarantine/1-042-RESERVED.md')), false);
     assert.match(output, /Needs confirmation:.*Which agency/);
     rmSync(join(work, 'reports', '042-RESERVED.md'), { force: true });
+  });
+  check('a worker report written beside the sentinel is still quarantined; the sentinel stays put', () => {
+    writeFileSync(join(work, 'reports/042-RESERVED.md'), '{"pid":1,"token":"t"}\n');
+    writeFileSync(join(work, 'reports/042-acme.md'), '# unconfirmed\n');
+    assert.throws(() => handle({ status: 'needs_confirmation', question: 'Which agency?' }), (error) => {
+      assert.equal(error.status, 2);
+      return true;
+    });
+    assert.deepEqual(readdirSync(join(work, 'reports')), ['042-RESERVED.md']);
+    assert.equal(readFileSync(join(work, 'logs/quarantine/1-042-acme.md'), 'utf8'), '# unconfirmed\n');
+    rmSync(join(work, 'logs/quarantine/1-042-acme.md'), { force: true });
+    rmSync(join(work, 'reports/042-RESERVED.md'), { force: true });
   });
   check('confirmation artifacts fail closed, keep the reservation, and quarantine tracker data', () => {
     writeFileSync(join(work, 'tracker-additions/1.tsv'), 'unconfirmed tracker row\n');
@@ -186,10 +200,31 @@ done
     assert.match(fields[7], /no report file/);
   });
   check('normal completed reports still retain score and report number', () => {
-    writeFileSync(join(work, 'reports/042-example.md'), '# Fictional completed evaluation\n');
+    writeFileSync(join(work, 'reports/042-example.md'), '# Fictional completed evaluation\n\n**URL:** https://jobs.example.test/1\n');
     const { fields } = handle({ status: 'completed', score: 4.2, error: null });
     assert.equal(fields[2], 'completed');
     assert.deepEqual(fields.slice(5), ['042', '4.2', '-', '0']);
+  });
+  check('an ATS salary in notes fills comp_* when the report has no JD figure', () => {
+    const md = '# Eval\n\n**URL:** https://jobs.example.test/1\n\n## Machine Summary\n\n```yaml\nscore: 4.2\nadvertised_comp: null\ncomp_source: "none"\n```\n';
+    writeFileSync(join(work, 'reports/042-example.md'), md);
+    const { fields } = handle({ status: 'completed', score: 4.2, error: null }, '', { TEST_NOTES: 'ats_comp=150000-180000 USD' });
+    assert.equal(fields[2], 'completed');
+    const after = readFileSync(join(work, 'reports/042-example.md'), 'utf8');
+    assert.match(after, /^comp_min: 150000$/m);
+    assert.match(after, /^comp_max: 180000$/m);
+    assert.match(after, /^comp_source: "jd_stated"$/m);
+  });
+  check('a report whose URL only starts with this URL does not count', () => {
+    writeFileSync(join(work, 'reports/042-example.md'), '# Fictional completed evaluation\n\n**URL:** https://jobs.example.test/12\n');
+    const { fields } = handle({ status: 'completed', score: 4.2, error: null });
+    assert.equal(fields[2], 'failed');
+  });
+  check('a same-numbered report for another offer does not count as this report', () => {
+    writeFileSync(join(work, 'reports/042-example.md'), '# Fictional completed evaluation\n\n**URL:** https://jobs.example.test/other\n');
+    const { fields } = handle({ status: 'completed', score: 4.2, error: null });
+    assert.equal(fields[2], 'failed');
+    assert.match(fields[7], /no report file/);
   });
   for (const [name, retry, resume] of [['ordinary rerun', false, false], ['retry-failed', true, false], ['resume-paused', false, true]]) {
     check(`${name} cannot resume a held posting`, () => {

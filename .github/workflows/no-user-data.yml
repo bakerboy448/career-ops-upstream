@@ -87,6 +87,8 @@ jobs:
                 'batch/batch-prompt.md',
                 'batch/batch-prompt-match.md',
                 'batch/batch-runner.sh',
+                'batch/claude-json-log.mjs',
+                'batch/pipeline-to-batch-input.mjs',
                 'batch/company-scope.mjs',
                 'batch/jd-rescue.mjs',
                 'batch/logs/.gitkeep',

@@ -100,7 +100,7 @@ batch/batch-runner.sh [OPTIONS]
 ```
 
 Options:
-- `--cli NAME` — worker CLI: `claude` (default), `opencode`, `gemini`, `qwen` or `grok`. Only `claude` runs jobs in parallel. Claude and `grok` retry a rate limit. The others run one job at a time, one attempt each (a later run still retries a failed job, up to `--max-retries`)
+- `--cli NAME`: worker CLI: `claude` (default), `opencode`, `gemini`, `qwen`, `grok`, or `codex`. Only `claude` runs jobs in parallel. Claude and `grok` retry a rate limit. The others take one native attempt per run; malformed match summaries use the shared retry and artifact-quarantine check. A later run still retries a failed job, up to `--max-retries`.
 - `--dry-run` — list pending jobs without executing
 - `--retry-failed` — retry only failed jobs
 - `--resume-paused` — resume jobs paused after a session or rate limit

@@ -81,10 +81,11 @@ function batchStateFilesFor(options = {}) {
   return explicit ? [resolve(explicit)] : resolveBatchStatePaths(options.rootDir || ROOT);
 }
 
-// Mirrors merge-tracker.mjs's loadFailedReportNumbers: a report number the
-// batch runner itself recorded as "failed" must not be handed out again, or
-// the two scripts disagree by construction — this script re-issues the
-// number, then merge-tracker.mjs refuses to merge a tracker line for it.
+// Any report number the batch runner recorded must not be handed out again.
+// "failed" mirrors merge-tracker.mjs's loadFailedReportNumbers: the two scripts
+// would otherwise disagree by construction. "skipped" and "completed" rows
+// release their sentinel too, and when no report file exists the number would
+// otherwise be re-issued to a second offer.
 function occupiedFromFailedBatchState(batchStateFiles) {
   const failed = new Set();
   for (const batchStateFile of batchStateFiles) {
@@ -95,7 +96,7 @@ function occupiedFromFailedBatchState(batchStateFiles) {
       if (cols.length < 6) continue;
       const status = cols[2];
       const reportNum = cols[5];
-      if (status === 'failed' && reportNum && reportNum !== '-') {
+      if (status && reportNum && reportNum !== '-') {
         // Digits only, positive, safe: parseInt would accept "12abc" and
         // 9007199254740992, and an unsafe number in the occupied set makes
         // reserveReportNumbers throw "No safe report-number range remains".

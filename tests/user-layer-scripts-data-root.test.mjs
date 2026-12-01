@@ -122,8 +122,9 @@ function run(f, script, args, env, input) {
 for (const mode of MODES) {
   test(`batch-tailor.mjs reads reports/ from the data root (${mode})`, (t) => {
     const f = fixture(t, 'batch-tailor.mjs');
-    // batch/ is System Layer: the default state file stays on the code root.
-    write(join(f.code, 'batch', 'batch-state.tsv'),
+    // Fork layout: batch runtime state is per-user, under <data root>/batch
+    // (batch-runner.sh BATCH_WORK_DIR), so batch-tailor reads it there.
+    write(join(f.data, 'batch', 'batch-state.tsv'),
       'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
       + '1\thttps://example.com/job\tcompleted\t-\t-\t007\t4.5\t-\t0\n');
     const report = join(f.data, 'reports', '007-fabrikam-2026-01-01.md');

@@ -16,9 +16,10 @@
  * Comparison uses tracker-utils.mjs normalizeCompany (case and punctuation
  * folded, any script kept), so "Acme Corp." matches "acme corp" and "AcmeCorp".
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { isMainModule } from '../lib/is-main-module.mjs';
 import { flagValue, validateFlags } from '../lib/cli-flags.mjs';
+import { loadYaml } from '../lib/yaml-document.mjs';
 import { normalizeCompany } from '../tracker-utils.mjs';
 import { atsVendorOf, KNOWN_ATS_VENDORS } from '../ats-vendor.mjs';
 
@@ -69,13 +70,36 @@ export function idsForCompanies(tsvText, companies) {
   return ids;
 }
 
+const USAGE = 'Usage: node batch/company-scope.mjs --input <batch-input.tsv> (--company "A,B" | --score-all <portals.yml>)';
+
+/**
+ * Ids of the rows whose company is a `tracked_companies` entry with
+ * `score_all: true` in portals.yml. Same name match as --company.
+ * @returns {string[]}
+ */
+export function scoreAllIds(tsvText, portalsText) {
+  const config = loadYaml(String(portalsText ?? '')) || {};
+  const names = (Array.isArray(config.tracked_companies) ? config.tracked_companies : [])
+    .filter((c) => c && c.score_all === true)
+    .map((c) => normalizeCompany(c.name))
+    .filter(Boolean);
+  return names.length ? idsForCompanies(tsvText, names.join(',')) : [];
+}
+
 function main(argv) {
-  validateFlags(argv, ['--input', '--company'], 'Usage: node batch/company-scope.mjs --input <batch-input.tsv> --company "A,B"',
-    { valueFlags: ['--input', '--company'], requireOperand: true });
+  validateFlags(argv, ['--input', '--company', '--score-all'], USAGE,
+    { valueFlags: ['--input', '--company', '--score-all'], requireOperand: true });
   const input = flagValue(argv, '--input');
+  const portals = flagValue(argv, '--score-all');
+  if (portals) {
+    if (!input) { console.error(USAGE); process.exit(1); }
+    const ids = existsSync(portals) ? scoreAllIds(readFileSync(input, 'utf-8'), readFileSync(portals, 'utf-8')) : [];
+    if (ids.length) process.stdout.write(ids.join('\n') + '\n');
+    return;
+  }
   const company = flagValue(argv, '--company');
   if (!input || !company) {
-    console.error('Usage: node batch/company-scope.mjs --input <batch-input.tsv> --company "A,B"');
+    console.error(USAGE);
     process.exit(1);
   }
   if (requestedLabels(company).length === 0) {
@@ -87,5 +111,5 @@ function main(argv) {
 }
 
 if (isMainModule(import.meta.url) && process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-  console.log('Usage: node batch/company-scope.mjs --input <batch-input.tsv> --company "A,B"  (prints matching offer ids)');
+  console.log(`${USAGE}  (prints matching offer ids)`);
 } else if (isMainModule(import.meta.url)) main(process.argv.slice(2));
