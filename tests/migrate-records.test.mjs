@@ -14,15 +14,16 @@ function fixture() {
   mkdirSync(path.join(root, 'data'), { recursive: true });
   mkdirSync(path.join(root, 'jds'));
   mkdirSync(path.join(root, 'reports'));
+  writeFileSync(path.join(root, 'portals.yml'), 'company_aliases:\n  Example Bank: [ebos]\n  Globex US: [glob]\n');
   const oldHeader = SCAN_HISTORY_COLUMNS.slice(0, 21).join('\t');
   writeFileSync(path.join(root, 'data/scan-history.tsv'), [
     oldHeader,
-    row({ url: 'https://x.example/1', first_seen: '2026-10-01', portal: 'ashby', title: 'Sr. Teller', company: 'bofa', status: 'added', location: 'Evanston, Illinois, United States · Hybrid', salary_min: '22', salary_max: '33', salary_currency: 'USD' }),
-    row({ url: 'https://x.example/2', first_seen: '2026-10-01', portal: 'ashby', title: 'Analyst II', company: 'Bank of America, N.A.', status: 'added', location: 'US-Remote', salary_min: '90000', salary_max: '120000' }),
+    row({ url: 'https://x.example/1', first_seen: '2026-10-01', portal: 'ashby', title: 'Sr. Teller', company: 'ebos', status: 'added', location: 'Evanston, Illinois, United States · Hybrid', salary_min: '22', salary_max: '33', salary_currency: 'USD' }),
+    row({ url: 'https://x.example/2', first_seen: '2026-10-01', portal: 'ashby', title: 'Analyst II', company: 'Example Bank, N.A.', status: 'added', location: 'US-Remote', salary_min: '90000', salary_max: '120000' }),
   ].join('\n') + '\n');
-  writeFileSync(path.join(root, 'data/pipeline.md'), '# P\n\n## Pending\n\n- [ ] https://x.example/3 | rsm | Director, AML | Chicago IL USA | $1 | posted: 2026-10-01\n');
-  writeFileSync(path.join(root, 'data/applications.md'), '# T\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n| 1 | 2026-10-01 | Crowe LLP | Analyst | 4.0/5 | Evaluated | x | [001](../reports/001.md) | n |\n');
-  writeFileSync(path.join(root, 'jds/a.md'), '---\nurl: "https://x.example/1"\ncompany: "bofa"\ntitle: "Sr. Teller"\ncaptured: "2026-10-01"\nposted_at: ""\nlocation: "Chicago, Illinois"\nremote: ""\nseniority: "senior"\nsalary_min: "22"\nsalary_max: "33"\nsalary_currency: "USD"\nsource: "x"\n---\n\nbody\n');
+  writeFileSync(path.join(root, 'data/pipeline.md'), '# P\n\n## Pending\n\n- [ ] https://x.example/3 | glob | Director, AML | Chicago IL USA | $1 | posted: 2026-10-01\n');
+  writeFileSync(path.join(root, 'data/applications.md'), '# T\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n| 1 | 2026-10-01 | Acme LLP | Analyst | 4.0/5 | Evaluated | x | [001](../reports/001.md) | n |\n');
+  writeFileSync(path.join(root, 'jds/a.md'), '---\nurl: "https://x.example/1"\ncompany: "ebos"\ntitle: "Sr. Teller"\ncaptured: "2026-10-01"\nposted_at: ""\nlocation: "Chicago, Illinois"\nremote: ""\nseniority: "senior"\nsalary_min: "22"\nsalary_max: "33"\nsalary_currency: "USD"\nsource: "x"\n---\n\nbody\n');
   return root;
 }
 
@@ -34,8 +35,8 @@ test('migration rewrites every store, then a second pass changes nothing', async
     const lines = readFileSync(path.join(root, 'data/scan-history.tsv'), 'utf8').trim().split('\n');
     assert.equal(lines[0], SCAN_HISTORY_COLUMNS.join('\t'));
     const r1 = Object.fromEntries(SCAN_HISTORY_COLUMNS.map((c, i) => [c, lines[1].split('\t')[i]]));
-    assert.equal(r1.company, 'Bank of America');
-    assert.equal(r1.normalized_company, 'bank of america');
+    assert.equal(r1.company, 'Example Bank');
+    assert.equal(r1.normalized_company, 'example bank');
     assert.equal(r1.location, 'Evanston, IL');
     assert.equal(r1.metro, 'Chicago, IL');
     assert.equal(r1.remote, 'hybrid');
@@ -47,10 +48,10 @@ test('migration rewrites every store, then a second pass changes nothing', async
     assert.equal(r2.remote, 'remote');
     assert.equal(r2.salary_min, '90000');
     assert.equal(r2.title_level, 'II');
-    assert.match(readFileSync(path.join(root, 'data/pipeline.md'), 'utf8'), /\| RSM US \| Director, AML \| Chicago, IL \| \$1 \| posted: 2026-10-01/);
-    assert.match(readFileSync(path.join(root, 'data/applications.md'), 'utf8'), /\| Crowe \| Analyst \|/);
+    assert.match(readFileSync(path.join(root, 'data/pipeline.md'), 'utf8'), /\| Globex US \| Director, AML \| Chicago, IL \| \$1 \| posted: 2026-10-01/);
+    assert.match(readFileSync(path.join(root, 'data/applications.md'), 'utf8'), /\| Acme \| Analyst \|/);
     const jd = readFileSync(path.join(root, 'jds/a.md'), 'utf8');
-    assert.match(jd, /company: "Bank of America"/);
+    assert.match(jd, /company: "Example Bank"/);
     assert.match(jd, /location: "Chicago, IL"\nmetro: "Chicago, IL"\nremote: ""/);
     assert.match(jd, /title_level: "Sr"/);
     assert.match(jd, /salary_min: "22"/);

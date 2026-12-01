@@ -41,8 +41,9 @@ try {
 
   if (rows.length === 1) pass('two URLs for one ATS posting produce one accepted row in a scan');
   else fail(`two URL aliases produced ${rows.length} rows (expected 1)`);
-  if (parseScanHistoryLine(rows[0] || '').listing_key === expectedKey) pass('the accepted scan-history row persists the strong listing_key');
-  else fail(`scan-history listing_key was ${JSON.stringify(parseScanHistoryLine(rows[0] || '').listing_key)}`);
+  const persistedKey = rows[0] ? parseScanHistoryLine(rows[0]).listing_key : undefined;
+  if (persistedKey === expectedKey) pass('the accepted scan-history row persists the strong listing_key');
+  else fail(`scan-history listing_key was ${JSON.stringify(persistedKey)}`);
 
   const root = mkdtempSync(join(tmpdir(), 'co-listing-fingerprint-'));
   try {
@@ -112,9 +113,10 @@ try {
     // skipped_no_apply_control is observational (#4832) and pins nothing, since
     // a missing Apply control is not proof the posting is closed and the next
     // --verify scan loads that URL again.
+    const recentDay = new Date().toLocaleDateString('en-CA');
     for (const [status, pinsOwnUrl] of [['skipped_expired', true], ['skipped_no_apply_control', false]]) {
       const rejected = collectSeenUrls({
-        scanHistoryText: `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\tfingerprint\tposted_at\ttrust_score\ttrust_flags\tnormalized_company\trequisition_id\tlanguage\tlisting_key\n${acceptedUrl}\t2026-10-03\tgreenhouse\tStaff Engineer\tAcme\t${status}\tRemote\t\t\t\t\tacme\t\t\t${expectedKey}\n`,
+        scanHistoryText: `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\tfingerprint\tposted_at\ttrust_score\ttrust_flags\tnormalized_company\trequisition_id\tlanguage\tlisting_key\n${acceptedUrl}\t${recentDay}\tgreenhouse\tStaff Engineer\tAcme\t${status}\tRemote\t\t\t\t\tacme\t\t\t${expectedKey}\n`,
       }, {}, { extraTokensFor: (_url, _portal, key) => key ? `listing:${key}` : null });
       const ownUrlSeen = isOfferSeen(first, rejected.seen, rejected.identityPromotableUrls);
       if (ownUrlSeen === pinsOwnUrl) {
@@ -158,7 +160,7 @@ try {
     };
     refreshListingKey(malformedProviderIdentity);
     if (malformedProviderIdentity.listingKey === ''
-        && formatScanHistoryRow(malformedProviderIdentity, '2026-10-03').endsWith('\t')) {
+        && parseScanHistoryLine(formatScanHistoryRow(malformedProviderIdentity, '2026-10-03')).listing_key === '') {
       pass('an invalid provider identity clears a stale listing_key before history output');
     } else fail('an invalid provider identity leaked a stale listing_key into history output');
   } finally {

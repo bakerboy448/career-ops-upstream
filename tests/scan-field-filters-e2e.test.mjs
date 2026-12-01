@@ -67,6 +67,13 @@ ${entryExtra}    parser:
   else fail(`expected 0 entries, got ${urls.length}: ${JSON.stringify(urls)}`);
 }
 
+// score_all: true — the company's postings skip the title whitelist entirely.
+{
+  const { urls } = runScan('    score_all: true\n');
+  if (urls.length === 3) pass('score_all: true keeps every posting despite a title filter that matches none');
+  else fail(`expected 3 entries, got ${urls.length}: ${JSON.stringify(urls)}`);
+}
+
 // filter_on: noc — the fix. 22221 matches stem:22 and is kept; 65102 does not
 // and is dropped; the posting carrying no noc passes, because absent is not a
 // rejection, and is counted rather than silently swallowed.

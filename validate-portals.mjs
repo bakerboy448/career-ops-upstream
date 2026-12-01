@@ -251,6 +251,7 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'rate_limit_retry',
   'index',
   'index_per_company',
+  'workday_search_terms',
 ];
 
 export function portalTopLevelTypos(config) {

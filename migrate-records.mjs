@@ -33,7 +33,7 @@ import { validateFlags } from './lib/cli-flags.mjs';
 import { SCAN_HISTORY_COLUMNS } from './lib/scan-history-columns.mjs';
 import { escapeFormulaCell, unescapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 import { normalizeLocation } from './lib/location-normalize.mjs';
-import { canonicalCompany } from './lib/company-canon.mjs';
+import { canonicalCompany, useCompanyAliases } from './lib/company-canon.mjs';
 import { deriveTitleLevel } from './lib/title-level.mjs';
 import { deriveWorkMode, payCellsForOffer } from './lib/offer-fields.mjs';
 import { parseCompText } from './lib/comp-fields.mjs';
@@ -289,6 +289,7 @@ const atomic = (file, text) => {
 };
 
 export async function migrateRoot(root, { apply = false, rebuild = true } = {}) {
+  useCompanyAliases(root);
   const report = { root, apply, stores: {} };
   const t = new Tally();
   const doText = (rel, fn) => {

@@ -1,5 +1,7 @@
-// tests/scan-verify-dns.test.mjs — scan --verify keeps a posting whose own host
-// has no usable address, and still pins one that resolves into private space.
+// tests/scan-verify-dns.test.mjs — scan --verify never pins a posting whose own
+// host has no usable address, and still pins one that resolves into private space.
+// A host with no answer stays out of the pipeline and is checked again next scan;
+// a DNS filter's answer keeps the row.
 //
 // The route guard used to report both as blocked_host, which --verify records as
 // skipped_blocked_host, a permanent status. No DNS answer, or only a DNS filter's
@@ -58,7 +60,7 @@ const chromium = {
   },
 };
 
-await test('a posting whose own host has no usable address is kept; a private answer is still pinned', async () => {
+await test('a host with no address is dropped unpinned, a filtered host is kept, a private answer is pinned', async () => {
   const restore = setHostResolver(async (hostname) => ANSWERS[hostname] ?? []);
   try {
     const result = await verifyOffers(offers, {}, {
@@ -66,15 +68,14 @@ await test('a posting whose own host has no usable address is kept; a private an
       loadPlaywright: async () => ({ chromium }),
     });
 
-    assert.deepEqual(hosts(result.verified), ['outage.example', 'filtered.example', 'live.example']);
-    assert.equal(result.verificationStatusByOffer.get(byHost('outage.example')), 'uncertain');
+    assert.deepEqual(hosts(result.verified), ['filtered.example', 'live.example']);
     assert.equal(result.verificationStatusByOffer.get(byHost('filtered.example')), 'uncertain');
     assert.equal(result.verificationStatusByOffer.get(byHost('live.example')), 'active');
 
     assert.deepEqual(hosts(result.invalid), ['internal.example', 'loopback-too.example']);
     assert.deepEqual(result.invalid.map(({ code }) => code), ['blocked_host', 'blocked_host']);
     assert.deepEqual(result.expired, []);
-    assert.deepEqual(result.dropped, []);
+    assert.deepEqual(hosts(result.dropped), ['outage.example']);
   } finally {
     // A leaked stub would answer for every later test in this process.
     restore();

@@ -370,6 +370,7 @@ export function legacyParentManifest() {
     'lib/is-main-module.mjs',
     'lib/yaml-document.mjs',
     'lib/template-manifest.mjs',
+    'lib/title-level.mjs',
   ];
   return SYSTEM_PATHS;
 }
