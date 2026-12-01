@@ -128,11 +128,13 @@ test('a field that is not a close-date name is ignored', () => {
   assert.equal(closesAtIso(inherited), '2026-08-08');
 });
 
-// Append-only: closes_at was added as column 16, right after listing_key, and
-// a later column (employment_type) goes after it without moving it.
-test('closes_at stays scan-history column 16, after listing_key', () => {
-  assert.equal(SCAN_HISTORY_COLUMNS.indexOf('closes_at'), 15);
-  assert.equal(SCAN_HISTORY_COLUMNS[14], 'listing_key');
+// Append-only: the fork pay columns sit between listing_key and closes_at,
+// and upstream's later employment_type goes after closes_at.
+test('closes_at follows pay_raw and precedes employment_type', () => {
+  const i = SCAN_HISTORY_COLUMNS.indexOf('closes_at');
+  assert.equal(SCAN_HISTORY_COLUMNS[i - 1], 'pay_raw');
+  assert.equal(SCAN_HISTORY_COLUMNS.at(-1), 'employment_type');
+  assert.equal(SCAN_HISTORY_COLUMNS.at(-2), 'closes_at');
 });
 
 function historyRow(cells) {
