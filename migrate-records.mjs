@@ -97,7 +97,6 @@ function restorePosted(get, set, fields) {
   set(fields.min, posted.min);
   set(fields.max, posted.max);
   set(fields.period, posted.period);
-  if (fields.mid) set(fields.mid, posted.min && posted.max ? cell((Number(posted.min) + Number(posted.max)) / 2) : '');
   return before !== [posted.min, posted.max, posted.period].join('|');
 }
 
@@ -107,6 +106,8 @@ export function migrateScanHistoryText(raw, tally = new Tally(), readJd = null) 
   const endsWithNewline = lines[lines.length - 1] === '';
   if (endsWithNewline) lines.pop();
   if (!lines.length || lines[0].split('\t')[0] !== 'url') return { text: raw, rows: 0, tally, salaryRestored: 0, refused: 'no header' };
+  // Cells are read by the current positions, so an older layout must be moved first.
+  if (!HEADER.startsWith(lines[0])) return { text: raw, rows: 0, tally, salaryRestored: 0, refused: 'not the current layout; run migrate-scan-history.mjs first' };
   const out = [HEADER];
   let rows = 0; let salaryRestored = 0; let payBackfilled = 0;
   for (const line of lines.slice(1)) {
@@ -121,25 +122,24 @@ export function migrateScanHistoryText(raw, tally = new Tally(), readJd = null) 
     const company = canonicalCompany(get('company'));
     tally.see('location', locRaw, norm.location);
     tally.see('company', get('company'), company);
-    set('location', norm.location);
-    if (!get('remote')) set('remote', deriveWorkMode({ location: locRaw, title }) || norm.workMode);
+    set('normalized_location', norm.location);
+    if (!get('work_mode')) set('work_mode', deriveWorkMode({ location: locRaw, title }) || norm.workMode);
     set('metro', norm.metro);
     set('company', company);
     set('normalized_company', normalizeCompanyName(company));
     const smin = get('salary_min'); const smax = get('salary_max');
     if ((smin || smax) && !get('pay_source')) {
-      set('pay_mid', smin && smax ? cell((Number(smin) + Number(smax)) / 2) : '');
       set('period_original', '');
       set('pay_source', CAREERS_API);
       set('pay_raw', [smin, smax].filter(Boolean).join('-') + (get('salary_currency') ? ` ${get('salary_currency')}` : ''));
       tally.see('pay_source', '', CAREERS_API);
-    } else if (restorePosted(get, set, { min: 'salary_min', max: 'salary_max', period: 'period_original', mid: 'pay_mid', source: 'pay_source', raw: 'pay_raw' })) {
+    } else if (restorePosted(get, set, { min: 'salary_min', max: 'salary_max', period: 'period_original', source: 'pay_source', raw: 'pay_raw' })) {
       salaryRestored++;
     }
     if (readJd && !get('pay_raw') && !get('salary_min') && !get('salary_max')) {
-      const stated = payCellsForOffer({ description: readJd(get('jd_file'), get('url')) ?? '' });
+      const stated = payCellsForOffer({ description: readJd(get('url')) ?? '' });
       if (stated.pay_raw) {
-        for (const [k, v] of Object.entries(stated)) set(k, v);
+        for (const [k, v] of Object.entries(stated)) if (k in COL) set(k, v);
         payBackfilled++;
         tally.see('pay_source', '', stated.pay_source);
       }
@@ -307,8 +307,7 @@ export async function migrateRoot(root, { apply = false, rebuild = true } = {}) 
     if (!f.startsWith(path.resolve(root) + path.sep)) return null;
     try { return fs.readFileSync(f, 'utf8'); } catch { return null; }
   };
-  const readJd = (rel, url) => {
-    if (rel) return readInRoot(rel);
+  const readJd = (url) => {
     if (!jdByUrl) {
       jdByUrl = new Map();
       const dir = path.join(root, 'jds');

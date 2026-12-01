@@ -1,7 +1,7 @@
 // scan.mjs --save-jd: the description a provider already returned is saved to
 // jds/ under the capture-jd.mjs name, so findCaptureForUrl() and
 // auto-pipeline Step 0 find it by URL without opening the posting again.
-// scan-history records the path in its last column, jd_file.
+// scan-history keeps no jd_file column: the JD store finds a capture by URL.
 //
 // Run:  node --test tests/scan-save-jd.test.mjs
 
@@ -92,11 +92,10 @@ test('a symlink at the capture path is refused', (t) => {
   assert.equal(readFileSync(outside, 'utf8'), 'keep me');
 });
 
-test('scan-history carries jd_file as its last column', () => {
-  assert.equal(SCAN_HISTORY_COLUMNS.at(-1), 'jd_file');
-  const withFile = parseScanHistoryLine(formatScanHistoryRow({ ...offer(), jdFile: 'jds/x.md' }, DATE));
-  assert.equal(withFile.jd_file, 'jds/x.md');
-  const line = formatScanHistoryRow(offer(), DATE);
+test('scan-history keeps no jd_file column; a saved capture is found by URL', () => {
+  assert.equal(SCAN_HISTORY_COLUMNS.includes('jd_file'), false);
+  const line = formatScanHistoryRow({ ...offer(), jdFile: 'jds/x.md' }, DATE);
   assert.equal(line.split('\t').length, SCAN_HISTORY_COLUMNS.length);
-  assert.equal(parseScanHistoryLine(line).jd_file, '');
+  assert.equal(line.includes('jds/x.md'), false);
+  assert.equal(parseScanHistoryLine(line).jd_file, undefined);
 });

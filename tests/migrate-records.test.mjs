@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { migrateRoot, postedFromRaw, migrateScanHistoryText } from '../migrate-records.mjs';
 import { SCAN_HISTORY_COLUMNS } from '../lib/scan-history-columns.mjs';
-import { buildLocationFilter } from '../scan.mjs';
 
 const row = (o) => SCAN_HISTORY_COLUMNS.map((c) => o[c] ?? '').join('\t');
 
@@ -37,18 +36,18 @@ test('migration rewrites every store, then a second pass changes nothing', async
     const r1 = Object.fromEntries(SCAN_HISTORY_COLUMNS.map((c, i) => [c, lines[1].split('\t')[i]]));
     assert.equal(r1.company, 'Example Bank');
     assert.equal(r1.normalized_company, 'example bank');
-    assert.equal(r1.location, 'Evanston, IL');
+    assert.equal(r1.normalized_location, 'Evanston, IL');
     assert.equal(r1.metro, 'Chicago, IL');
-    assert.equal(r1.remote, 'hybrid');
+    assert.equal(r1.work_mode, 'hybrid');
     assert.equal(r1.salary_min, '22');
     assert.equal(r1.title, 'Sr. Teller');
     assert.equal(r1.title_level, 'Sr');
     const r2 = Object.fromEntries(SCAN_HISTORY_COLUMNS.map((c, i) => [c, lines[2].split('\t')[i]]));
-    assert.equal(r2.location, 'Remote (US)');
-    assert.equal(r2.remote, 'remote');
+    assert.equal(r2.normalized_location, 'US-Remote');
+    assert.equal(r2.work_mode, 'remote');
     assert.equal(r2.salary_min, '90000');
     assert.equal(r2.title_level, 'II');
-    assert.match(readFileSync(path.join(root, 'data/pipeline.md'), 'utf8'), /\| Globex US \| Director, AML \| Chicago, IL \| \$1 \| posted: 2026-10-01/);
+    assert.match(readFileSync(path.join(root, 'data/pipeline.md'), 'utf8'), /\| Globex US \| Director, AML \| Chicago IL USA \| \$1 \| posted: 2026-10-01/);
     assert.match(readFileSync(path.join(root, 'data/applications.md'), 'utf8'), /\| Acme \| Analyst \|/);
     const jd = readFileSync(path.join(root, 'jds/a.md'), 'utf8');
     assert.match(jd, /company: "Example Bank"/);
@@ -76,35 +75,29 @@ test('postedFromRaw: the figures as given, with no inferred period', () => {
   assert.equal(postedFromRaw('employer careers API', '', 'hour'), null);
 });
 
-test('location filter: a suburb passes an allow entry for its metro', () => {
-  const filter = buildLocationFilter({ allow: ['Chicago'], block: ['India'] });
-  assert.equal(filter('Evanston, Illinois, United States'), true);
-  assert.equal(filter('Rosemont, IL'), true);
-  assert.equal(filter('Austin, TX'), false);
-  assert.equal(filter('Chicago, India'), false);
-});
-
 test('pay backfill: a stated range in the saved JD fills pay; unstated JDs and rows with pay stay as they are', () => {
   const header = SCAN_HISTORY_COLUMNS.join('\t');
   const base = { first_seen: '2026-10-01', portal: 'greenhouse-api', title: 'Analyst', company: 'Acme', status: 'added', location: 'Chicago, IL' };
   const text = [
     header,
-    row({ ...base, url: 'https://x.example/a', jd_file: 'jds/a.md' }),
-    row({ ...base, url: 'https://x.example/b', jd_file: 'jds/b.md' }),
-    row({ ...base, url: 'https://x.example/c', jd_file: 'jds/a.md', salary_min: '90000', salary_max: '100000', pay_raw: '90000-100000 USD', pay_source: 'employer careers API' }),
+    row({ ...base, url: 'https://x.example/a' }),
+    row({ ...base, url: 'https://x.example/b' }),
+    row({ ...base, url: 'https://x.example/c', salary_min: '90000', salary_max: '100000', pay_raw: '90000-100000 USD', pay_source: 'employer careers API' }),
   ].join('\n') + '\n';
-  const jds = { 'jds/a.md': 'Pay range: $185,000 - $245,000 per year', 'jds/b.md': 'Competitive salary.' };
-  const r = migrateScanHistoryText(text, undefined, (f) => jds[f] ?? null);
+  const jds = { 'https://x.example/a': 'Pay range: $185,000 - $245,000 per year', 'https://x.example/b': 'Competitive salary.', 'https://x.example/c': 'Pay range: $185,000 - $245,000 per year' };
+  const r = migrateScanHistoryText(text, undefined, (url) => jds[url] ?? null);
   assert.equal(r.payBackfilled, 1);
   const rows = r.text.trim().split('\n').slice(1).map((l) => Object.fromEntries(SCAN_HISTORY_COLUMNS.map((c, i) => [c, l.split('\t')[i]])));
   assert.equal(rows[0].salary_min, '185000');
   assert.equal(rows[0].pay_raw, '$185,000 - $245,000 per year');
   assert.equal(rows[1].pay_raw, '');
   assert.equal(rows[2].pay_raw, '90000-100000 USD');
-  assert.equal(migrateScanHistoryText(r.text, undefined, (f) => jds[f] ?? null).payBackfilled, 0);
+  assert.equal(migrateScanHistoryText(r.text, undefined, (url) => jds[url] ?? null).payBackfilled, 0);
+  const oldHeader = `${header}\tjd_file`;
+  assert.match(migrateScanHistoryText(`${oldHeader}\n`).refused, /run migrate-scan-history\.mjs first/);
 });
 
-test('pay backfill: migrateRoot finds a JD by its front-matter url when the row has no jd_file', async () => {
+test('pay backfill: migrateRoot finds a JD by its front-matter url', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'co-payfill-'));
   mkdirSync(path.join(root, 'data'), { recursive: true });
   mkdirSync(path.join(root, 'jds'));
