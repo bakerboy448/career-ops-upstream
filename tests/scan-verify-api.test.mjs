@@ -49,7 +49,7 @@ function browserHarness(fixtures = {}, { searchResults = [], searchRedirect = nu
             assert.ok(value, `missing browser fixture for ${url}`);
             fixture = typeof value === 'function' ? value(headless) : value;
             if (fixture.error) throw new Error(fixture.error);
-            return { status: () => fixture.status ?? 200 };
+            return { status: () => fixture.status ?? 200, text: async () => fixture.document ?? '<html></html>' };
           } finally {
             state.inFlight -= 1;
           }
@@ -192,6 +192,31 @@ await test('null and thrown API checks fall back sequentially and preserve brows
   assert.equal(harness.state.loads, 1);
   assert.deepEqual(harness.state.launches, [true]);
   assert.equal(harness.state.closes, 1);
+});
+
+await test('an empty document stays out of the pipeline; a slow empty render stays in', async () => {
+  const [emptyDocument, slowRender] = ['empty', 'slow'].map((id) => offer(`https://example.com/jobs/${id}`));
+  const harness = browserHarness({
+    [emptyDocument.url]: { body: '', controls: [], document: '' },
+    [slowRender.url]: { body: '', controls: [] },
+  });
+  const result = await verifyOffers([emptyDocument, slowRender], {}, {
+    async checkApi() { return null; },
+    loadPlaywright: harness.loadPlaywright,
+  });
+  assert.deepEqual(urls(result.dropped), [emptyDocument.url]);
+  assert.deepEqual(urls(result.verified), [slowRender.url]);
+  assert.deepEqual(result.expired, []);
+});
+
+await test('a posting host with no address stays out of the pipeline', async () => {
+  const item = offer('https://dead-host.example.com/jobs/1');
+  const result = await verifyOffers([item], {}, {
+    async checkApi() { return { result: 'uncertain', code: 'dns_no_addresses', reason: 'no addresses' }; },
+    loadPlaywright: noBrowser,
+  });
+  assert.deepEqual(urls(result.dropped), [item.url]);
+  assert.deepEqual(result.verified, []);
 });
 
 await test('real API throttling errors, server errors, and network failures reach the browser', async () => {

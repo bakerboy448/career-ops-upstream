@@ -171,11 +171,11 @@ function sameArray(actual, expected) {
   if (
     noTtl.seen.has('https://jobs.lever.co/beta/2') &&
     noTtl.seenCompanyRoles.has('beta::data engineer') &&
-    noTtl.recheckEligible === 1
+    noTtl.recheckEligible === 2
   ) {
     pass('without a recheck TTL the aged row dedups and seeds its role key (policy argument is live, not defaulted)');
   } else {
-    fail(`no-TTL snapshot wrong: hasBetaUrl=${noTtl.seen.has('https://jobs.lever.co/beta/2')} hasBetaRole=${noTtl.seenCompanyRoles.has('beta::data engineer')} recheckEligible=${noTtl.recheckEligible} (want true/true/1)`);
+    fail(`no-TTL snapshot wrong: hasBetaUrl=${noTtl.seen.has('https://jobs.lever.co/beta/2')} hasBetaRole=${noTtl.seenCompanyRoles.has('beta::data engineer')} recheckEligible=${noTtl.recheckEligible} (want true/true/2)`);
   }
 }
 

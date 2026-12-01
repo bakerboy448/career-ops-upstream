@@ -1,11 +1,17 @@
 // tests/liveness-pipeline-expiry.test.mjs — closed postings must leave the open
-// Pending rows of data/pipeline.md.
+// Pending rows of data/pipeline.md, and the observed aggregator hosts must be
+// on the blocklist the web-search intake already applies.
 //
 // Run:  node --test tests/liveness-pipeline-expiry.test.mjs
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
 import { pendingPipelineUrls, planPendingExpiry } from '../liveness-core.mjs';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 const PIPELINE = [
   '# Pipeline',
@@ -60,4 +66,29 @@ test('a Pending URL the Skip writer rejects is not a liveness target', () => {
   const long = `https://jobs.example/${'a'.repeat(2048)}`;
   const text = `## Pending\n\n- [ ] ${long} | Acme | Analyst\n- [ ] https://b.example/job/2 | Beta | Manager\n`;
   assert.deepEqual(pendingPipelineUrls(text), ['https://b.example/job/2']);
+});
+
+test('observed repost boards are blocked, employer boards are not', async () => {
+  const { loadAggregatorDomains, checkAggregatorRepost } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  // Job boards sit in url-key's supplement (#8147), so the queue drops them
+  // without the scan's repost warning.
+  const { isAggregatorUrl } = await import(pathToFileURL(join(ROOT, 'url-key.mjs')).href);
+  const map = loadAggregatorDomains();
+  for (const url of [
+    'https://www.builtinchicago.org/job/program-director/8765048',
+    'https://source-mate.jobboardly.com/jobs/x',
+    'https://talents.vaia.com/companies/acme/consultant-115023477/',
+    'https://legalalphabet.com/job/director-job-at-crypto',
+    'https://jobs.nodegree.com/x',
+    'https://dev.capjeff.com/library/job/analyst',
+    'https://www.ziprecruiter.ie/jobs/x',
+    'https://www.simplyhired.ie/job/x',
+    'https://symicorgroup.betterteam.com/x',
+  ]) assert.ok(checkAggregatorRepost({ url }, map) || isAggregatorUrl(url), url);
+  for (const url of [
+    'https://jobs.example.com/en/job/x',
+    'https://acme.wd12.myworkdayjobs.com/Acme/job/x',
+    'https://www.linkedin.com/jobs/view/1',
+    'https://www.indeed.com/viewjob?jk=1',
+  ]) assert.equal(checkAggregatorRepost({ url }, map), null, url);
 });

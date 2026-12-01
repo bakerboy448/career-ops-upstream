@@ -208,6 +208,7 @@ ok('the shared aggregator list feeds isAggregatorUrl', () => {
     'https://recruit.net/job/x',
     'https://lensa.com/job/x',
     'https://jora.com/job/x',
+    'https://builtinchicago.com/job/x',
   ]) assert.equal(isAggregatorUrl(u), true, `${u} must come from the shared list`);
 });
 

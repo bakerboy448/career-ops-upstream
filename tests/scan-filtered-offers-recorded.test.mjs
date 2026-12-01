@@ -289,7 +289,7 @@ const BLOCKED = 'https://boards.example.com/fixture/2002';
     HEADER,
     `${LOC}\t2026-01-01\tlocal-parser\tAnalyst\tFixture\tskipped_location\tBengaluru, India`,
     `${AGE}\t2026-01-01\tlocal-parser\tEngineer\tFixture\tskipped_age\tBerlin, Germany`,
-    `${DEAD}\t2026-01-01\tlocal-parser\tManager\tFixture\tskipped_expired\tBerlin, Germany`,
+    `${DEAD}\t${new Date().toLocaleDateString('en-CA')}\tlocal-parser\tManager\tFixture\tskipped_expired\tBerlin, Germany`,
     `${NOAPPLY}\t2026-01-01\tlocal-parser\tDeveloper\tFixture\tskipped_no_apply_control\tBerlin, Germany`,
     `${TITLE}\t2026-01-01\tlocal-parser\tRecruiter\tFixture\tskipped_title\tBerlin, Germany`,
     '',

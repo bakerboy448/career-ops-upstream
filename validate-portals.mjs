@@ -249,6 +249,7 @@ export const PORTAL_TOP_LEVEL_KEYS = [
   'portal_health_stale_days',
   'host_pacing',
   'rate_limit_retry',
+  'workday_search_terms',
 ];
 
 export function portalTopLevelTypos(config) {

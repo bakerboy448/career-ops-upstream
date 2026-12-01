@@ -56,7 +56,7 @@ try {
     'tracker.mjs', 'set-status.mjs', 'funnel-velocity.mjs', 'stats.mjs', 'classify-tier.mjs',
     'followup-cadence.mjs', 'funnel-stages.mjs', 'role-matcher.mjs',
     'session-activity.mjs', 'check-jd-archive.mjs', 'jd-capture.mjs', 'templates/states.yml',
-    'url-key.mjs', 'himalayas-posting.mjs',
+    'url-key.mjs', 'himalayas-posting.mjs', 'providers/_country.mjs',
     'web/src/lib/core/tracker-files.mjs', 'web/src/lib/core/code-root.mjs',
   ]) {
     mkdirSync(dirname(join(code, file)), { recursive: true });

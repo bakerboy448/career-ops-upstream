@@ -94,10 +94,10 @@ test('a headerless history still counts its first row', () => {
   assert.equal(snap.fingerprintHistory.length, 0);
 });
 
-test('a 20k-row history keeps one key per posting', () => {
+function bigHistory(rows) {
   const lines = [HEADER];
-  for (let i = 0; i < 20000; i++) {
-    const id = i === 19999 ? 0 : i;
+  for (let i = 0; i < rows; i++) {
+    const id = i === rows - 1 ? 0 : i;
     const fingerprint = i % 2 === 0 ? 'a'.repeat(16) : '';
     lines.push([
       `https://jobs.example.com/j/${id}`,
@@ -115,12 +115,25 @@ test('a 20k-row history keeps one key per posting', () => {
       '',
     ].join('\t'));
   }
-  const { snap, ms } = snapshotOf(lines.join('\n') + '\n');
-  console.log(`loadDedupSnapshot 20k rows: ${ms.toFixed(1)} ms`);
+  return lines.join('\n') + '\n';
+}
+
+const bestOf = (text, runs) => Math.min(...Array.from({ length: runs }, () => snapshotOf(text).ms));
+
+test('a 20k-row history keeps one key per posting', () => {
+  const { snap } = snapshotOf(bigHistory(20000));
   assert.equal(snap.seen.size, 19999);
   assert.ok(snap.seen.has('https://jobs.example.com/j/0'));
   assert.ok(snap.seen.has('https://jobs.example.com/j/19998'));
   assert.equal(snap.seenCompanyRoles.size, 19999);
   assert.equal(snap.fingerprintHistory.length, 10000);
-  assert.ok(ms < 5000, `parse took ${ms.toFixed(1)} ms`);
+});
+
+// Wall-clock limits flake on a loaded runner. Load slows both sizes alike, so
+// compare them: 4x the rows costs ~4x when linear and ~16x when quadratic.
+test('parse time grows linearly with history size', () => {
+  const small = bestOf(bigHistory(5000), 3);
+  const large = bestOf(bigHistory(20000), 3);
+  console.log(`loadDedupSnapshot 5k: ${small.toFixed(1)} ms, 20k: ${large.toFixed(1)} ms`);
+  assert.ok(large < small * 10, `20k took ${large.toFixed(1)} ms vs 5k ${small.toFixed(1)} ms`);
 });
