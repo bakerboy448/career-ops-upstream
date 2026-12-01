@@ -421,3 +421,29 @@ test("the bypass check actually fires", () => {
   assert.equal(CALLS_NEXT_DIRECTLY.test("rm -rf .next && next start -H 0.0.0.0"), true);
   assert.equal(CALLS_NEXT_DIRECTLY.test("node server.mjs dev"), false);
 });
+
+// --- the socket peer reaches the origin guard ------------------------------
+
+test("next runs with every request stamped with its real socket peer", () => {
+  // Given a stub next that serves one request carrying a forged peer header
+  const body = `
+    const http = require("node:http");
+    const srv = http.createServer((req, res) => {
+      res.end(JSON.stringify({ peer: req.headers["x-career-ops-peer"], flag: process.env.CAREER_OPS_PEER_STAMPED }));
+    });
+    srv.listen(0, "127.0.0.1", () => {
+      http.get({ port: srv.address().port, host: "127.0.0.1", headers: { "x-career-ops-peer": "10.9.9.9" } }, (res) => {
+        let out = "";
+        res.on("data", (c) => (out += c));
+        res.on("end", () => { console.log(out); srv.close(); });
+      });
+    });
+  `;
+  // When the launcher starts next
+  const run = launch({ args: ["start"], body });
+  // Then the header holds the socket address, not the client's value, and the
+  // flag that tells the proxy to trust it is set
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.argv.flag, "1");
+  assert.match(run.argv.peer, /^(::ffff:)?127\.0\.0\.1$/);
+});

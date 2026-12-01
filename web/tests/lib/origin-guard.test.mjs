@@ -10,6 +10,9 @@ import {
   parseAllowedOrigins,
   normalizeOrigin,
   checkRequest,
+  isLoopbackAddress,
+  trustedPeer,
+  PEER_STAMPED_ENV,
 } from "../../src/lib/origin-guard.mjs";
 
 const WEB_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -99,6 +102,7 @@ test("allows a same-origin fetch from the local app", () => {
     secFetchSite: "same-origin",
     origin: "http://localhost:3000",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
   });
   assert.equal(d.ok, true);
@@ -109,21 +113,20 @@ test("allows a direct address-bar navigation (Sec-Fetch-Site: none)", () => {
     secFetchSite: "none",
     origin: null,
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
   });
   assert.equal(d.ok, true);
 });
 
 test("allows a non-browser client with no Origin and no Sec-Fetch-Site (curl)", () => {
-  // Nothing here distinguishes this caller from one on the LAN spelling a
-  // loopback Host: the header is client-chosen and there is no trustworthy peer
-  // address at this layer. That is why the socket, not this filter, is what
-  // closes LAN reachability — see bind-host.mjs. Hardening this branch later
-  // would be more conservative, not a contradiction.
+  // Passes because the socket peer is loopback; the same request from a
+  // network peer is refused (see the peer tests below).
   const d = checkRequest({
     secFetchSite: null,
     origin: null,
     host: "127.0.0.1:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
   });
   assert.equal(d.ok, true);
@@ -136,6 +139,7 @@ test("blocks a cross-site request via Sec-Fetch-Site (drive-by)", () => {
     secFetchSite: "cross-site",
     origin: "https://evil.example.com",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
   });
   assert.equal(d.ok, false);
@@ -147,6 +151,7 @@ test("blocks a same-site (different subdomain) request via Sec-Fetch-Site", () =
     secFetchSite: "same-site",
     origin: "http://other.localhost:3000",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
   });
   assert.equal(d.ok, false);
@@ -157,6 +162,7 @@ test("blocks a mismatched Origin when Sec-Fetch-Site is absent (fallback)", () =
     secFetchSite: null,
     origin: "https://evil.example.com",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
   });
   assert.equal(d.ok, false);
@@ -168,6 +174,7 @@ test("allows a matching Origin when Sec-Fetch-Site is absent (fallback)", () => 
     secFetchSite: null,
     origin: "http://localhost:3000",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
   });
   assert.equal(d.ok, true);
@@ -178,6 +185,7 @@ test("blocks an opaque 'null' Origin", () => {
     secFetchSite: null,
     origin: "null",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
   });
   assert.equal(d.ok, false);
@@ -250,6 +258,7 @@ test("an allowlist entry written with the default port matches the header withou
     secFetchSite: "cross-site",
     origin: "http://dash.example",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
     allowedOrigins: parseAllowedOrigins("http://dash.example:80"),
   });
@@ -262,6 +271,7 @@ test("the reverse spelling matches too, and an unrelated origin still does not",
     secFetchSite: "cross-site",
     origin: "https://dash.example:443",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
     allowedOrigins,
   });
@@ -270,6 +280,7 @@ test("the reverse spelling matches too, and an unrelated origin still does not",
     secFetchSite: "cross-site",
     origin: "https://evil.example",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
     allowedOrigins,
   });
@@ -295,6 +306,7 @@ test("allows an allowlisted extension origin despite Sec-Fetch-Site: cross-site"
     secFetchSite: "cross-site",
     origin: "chrome-extension://abcdef",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
     allowedOrigins: parseAllowedOrigins("chrome-extension://abcdef"),
   });
@@ -306,6 +318,7 @@ test("still blocks a cross-site origin that is not on the allowlist", () => {
     secFetchSite: "cross-site",
     origin: "https://evil.example.com",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
     allowedOrigins: parseAllowedOrigins("chrome-extension://abcdef"),
   });
@@ -318,6 +331,7 @@ test("the allowlist never rescues the opaque 'null' origin", () => {
     secFetchSite: "cross-site",
     origin: "null",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
     allowedOrigins: parseAllowedOrigins("null, chrome-extension://abcdef"),
   });
@@ -340,7 +354,60 @@ test("the guard still works with no allowedOrigins passed at all", () => {
     secFetchSite: "same-origin",
     origin: "http://localhost:3000",
     host: "localhost:3000",
+    peer: "127.0.0.1",
     allowedHosts: parseAllowedHosts(""),
   });
   assert.equal(d.ok, true);
+});
+
+// --- checkRequest: a loopback Host needs a loopback socket peer -----------
+
+test("blocks a network peer that spells a loopback Host", () => {
+  // Given a container on the same bridge sending Host: 127.0.0.1 with no Origin
+  for (const host of ["127.0.0.1:3000", "localhost", "[::1]:3000"]) {
+    const d = checkRequest({ secFetchSite: null, origin: null, host, peer: "172.21.0.3", allowedHosts: parseAllowedHosts("") });
+    // Then the guard refuses it: Host is client input, the peer is not
+    assert.equal(d.ok, false, host);
+    assert.equal(d.status, 403);
+  }
+});
+
+test("blocks a loopback Host when the peer is unknown", () => {
+  const d = checkRequest({ secFetchSite: null, origin: null, host: "127.0.0.1:3000", allowedHosts: parseAllowedHosts("") });
+  assert.equal(d.ok, false);
+});
+
+test("listing a loopback spelling in the allowlist does not admit a network peer", () => {
+  const allowedHosts = parseAllowedHosts("career.example.app,172.17.0.1,127.0.0.1");
+  const d = checkRequest({ secFetchSite: null, origin: null, host: "127.0.0.1", peer: "172.21.0.3", allowedHosts });
+  assert.equal(d.ok, false);
+});
+
+test("an opted-in public host still passes from a network peer (the reverse proxy)", () => {
+  const allowedHosts = parseAllowedHosts("career.example.app");
+  const d = checkRequest({ secFetchSite: "none", origin: null, host: "career.example.app", peer: "172.21.0.1", allowedHosts });
+  assert.equal(d.ok, true);
+});
+
+test("accepts a loopback Host from an IPv4-mapped or IPv6 loopback peer", () => {
+  for (const peer of ["::ffff:127.0.0.1", "::1", "127.0.0.1"]) {
+    const d = checkRequest({ secFetchSite: null, origin: null, host: "localhost:3000", peer, allowedHosts: parseAllowedHosts("") });
+    assert.equal(d.ok, true, peer);
+  }
+});
+
+test("isLoopbackAddress accepts only loopback socket addresses", () => {
+  assert.equal(isLoopbackAddress("127.0.0.1"), true);
+  assert.equal(isLoopbackAddress("::ffff:127.0.0.1"), true);
+  assert.equal(isLoopbackAddress("::1"), true);
+  assert.equal(isLoopbackAddress("::ffff:172.17.0.1"), false);
+  assert.equal(isLoopbackAddress("172.17.0.1"), false);
+  assert.equal(isLoopbackAddress(""), false);
+  assert.equal(isLoopbackAddress(null), false);
+});
+
+test("trustedPeer ignores the header unless the server stamped it", () => {
+  assert.equal(trustedPeer("127.0.0.1", {}), null);
+  assert.equal(trustedPeer("127.0.0.1", { [PEER_STAMPED_ENV]: "1" }), "127.0.0.1");
+  assert.equal(trustedPeer(null, { [PEER_STAMPED_ENV]: "1" }), null);
 });

@@ -15,7 +15,7 @@ import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { planNextRun } from "./src/lib/bind-host.mjs";
 
 const requireHere = createRequire(import.meta.url);
@@ -44,15 +44,14 @@ if (plan.hostFlagSupplied) {
       "reachable from your network.",
   );
   if (plan.grantsNoNewHost) {
-    // The one combination with no honest reading: an open port whose Host filter
-    // names nobody it could not already serve on loopback. It refuses LAN clients
-    // that identify themselves truthfully and admits any that spell
-    // `Host: localhost`. A list of only loopback spellings counts as naming
-    // nobody, which is why this asks what the list grants rather than its length.
+    // An open port whose Host filter names nobody it could not already serve on
+    // loopback: every network client is refused. A list of only loopback
+    // spellings counts as naming nobody, which is why this asks what the list
+    // grants rather than its length.
     console.error(
       "career-ops web: CAREER_OPS_WEB_ALLOWED_HOSTS names no host beyond loopback, so if that " +
-        "flag opens the socket the request guard will refuse honest clients on this interface " +
-        "and admit spoofed loopback ones. Name the hosts that should reach it in that variable.",
+        "flag opens the socket the request guard will refuse every client on this interface. " +
+        "Name the hosts that should reach it in that variable.",
     );
   }
 } else if (plan.widened) {
@@ -115,7 +114,10 @@ if (existsSync(painterScript)) {
   painter.unref();
 }
 
-const result = spawnSync(process.execPath, [nextEntry, ...plan.argv], {
+// peer-stamp.mjs records each request's socket address for the origin guard;
+// without it the guard refuses every loopback Host.
+const peerStamp = pathToFileURL(join(webDir, "src", "lib", "peer-stamp.mjs")).href;
+const result = spawnSync(process.execPath, ["--import", peerStamp, nextEntry, ...plan.argv], {
   cwd: webDir,
   env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1" },
   stdio: "inherit",
