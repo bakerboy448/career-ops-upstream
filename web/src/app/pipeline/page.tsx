@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readInboxAges, readTrackerShape, readTriageProfile, requestReportReader, withAppliedDates, withCloseDates, type InboxJob } from "@/lib/career-ops";
+import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readInboxAges, readTrackerShape, readTriageProfile, requestReportReader, withAppliedDates, withCloseDates, withPostingDates, type InboxJob } from "@/lib/career-ops";
 import { parseReport } from "@/lib/format";
 import { applyPostingUrl } from "@/lib/posting-url.mjs";
 import { hideableStatus, openDecisionStatus, rowHiddenReason } from "@/lib/pipeline-freshness.mjs";
@@ -19,7 +19,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
   const { tab } = await searchParams;
   const onInbox = pipelineTab(tab) === "INBOX";
   const summary = pipelineSummary();
-  const applications = await withAppliedDates(await withCloseDates(summary.applications));
+  const applications = await withPostingDates(await withAppliedDates(await withCloseDates(summary.applications)));
   const { inbox } = summary;
   const pending = pendingInbox(inbox);
   const fitted = onInbox ? withInboxFit(pending) : null;
