@@ -44,10 +44,10 @@ import type { InboxScoreState } from "@/lib/pipeline-health-server";
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
 
-const SORT_KEYS = ["tracker", "company", "role", "score", "pay", "status", "date", "applied"] as const;
+const SORT_KEYS = ["tracker", "company", "role", "score", "pay", "status", "date", "applied", "posted", "reposted"] as const;
 // Two date columns need names that say which date. The keys stay as they are,
 // since saved views and URLs carry them.
-const COLUMN_LABELS: Partial<Record<(typeof SORT_KEYS)[number], string>> = { date: "evaluated", applied: "applied" };
+const COLUMN_LABELS: Partial<Record<(typeof SORT_KEYS)[number], string>> = { date: "evaluated", applied: "applied", posted: "posted", reposted: "reposted" };
 const VIEWS_KEY = "career-ops:pipeline-views";
 const REMOVAL_WARNING = "This removal is not saved yet. Reloading brings the view back.";
 type SortKey = (typeof SORT_KEYS)[number];
@@ -59,6 +59,8 @@ const PHONE_SORTS = [
   { value: "score:1", label: "Score, lowest first" },
   { value: "date:-1", label: "Date, newest first" },
   { value: "date:1", label: "Date, oldest first" },
+  { value: "posted:-1", label: "Posted (newest)" },
+  { value: "reposted:-1", label: "Reposted (most recent)" },
   { value: "company:1", label: "Company, A to Z" },
   { value: "status:1", label: "Status" },
   { value: "pay:-1", label: "Pay, highest first" },
@@ -1236,7 +1238,7 @@ export function PipelineView({
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
                     className={cn(
                       "whitespace-nowrap px-4 py-2.5 font-medium max-sm:px-1.5",
-                      (k === "date" || k === "applied") && "hidden lg:table-cell",
+                      (k === "date" || k === "applied" || k === "posted" || k === "reposted") && "hidden lg:table-cell",
                       // On a phone the role sits under the company, and the
                       // row number, pay and resume are on the detail page.
                       (k === "tracker" || k === "role" || k === "pay") && "max-sm:hidden",
@@ -1447,6 +1449,8 @@ const TrackerRow = memo(function TrackerRow({
       </td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.date}</td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.appliedDate || "—"}</td>
+      <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.postedAt || "—"}</td>
+      <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.repostedAt || "—"}</td>
       <td className="whitespace-nowrap px-4 py-3 max-sm:hidden">
         {hasCv ? (
           <a
