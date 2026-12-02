@@ -3699,7 +3699,7 @@ if (shared.includes('_profile.md')) {
   // isn't mistaken for the section itself.
   const writing = readFile('modes/_writing.md');
   const hasHeader = (src, h) => new RegExp('^' + h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'm').test(src);
-  const coreHeaders = ['## Sources of Truth', '## Scoring System', '## Posting Legitimacy', '## Company Type and Compensation', '## Archetype Detection', '## Global Rules'];
+  const coreHeaders = ['## Sources of Truth', '## Scoring System', '## Posting Legitimacy', '## Company Type and Posted Pay', '## Archetype Detection', '## Global Rules'];
   const writingHeaders = ['## Voice DNA', '## Writing Style Calibration', '## Writing Style', '## Professional Writing'];
   const coreOk = coreHeaders.every(h => hasHeader(shared, h) && !hasHeader(writing, h));
   const writingOk = writingHeaders.every(h => hasHeader(writing, h) && !hasHeader(shared, h));
