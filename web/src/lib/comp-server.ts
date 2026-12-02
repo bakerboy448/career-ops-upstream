@@ -34,6 +34,14 @@ export type CompFields = {
   /** Location of the band shown when the posting lists one band per location, and every band as JSON. */
   pay_location?: string | null;
   pay_bands?: string | null;
+  /** Stated shift, hours and schedule (lib/shift-fields.mjs); absent on an older index. */
+  shift_class?: string | null;
+  shift_start?: string | null;
+  shift_end?: string | null;
+  shift_weekend?: string | null;
+  shift_employment?: string | null;
+  shift_fte?: number | null;
+  shift_raw?: string | null;
 };
 
 export type CompRow = CompFields & {
@@ -99,6 +107,13 @@ export async function readCompByN(): Promise<Map<string, CompFields>> {
       pay_type: r.pay_type ?? null,
       pay_location: r.pay_location ?? null,
       pay_bands: r.pay_bands ?? null,
+      shift_class: r.shift_class ?? null,
+      shift_start: r.shift_start ?? null,
+      shift_end: r.shift_end ?? null,
+      shift_weekend: r.shift_weekend ?? null,
+      shift_employment: r.shift_employment ?? null,
+      shift_fte: r.shift_fte ?? null,
+      shift_raw: r.shift_raw ?? null,
     });
   }
   return map;

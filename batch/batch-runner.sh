@@ -1924,6 +1924,12 @@ process_offer() {
   # on every posting, so the worker skips the Step 1.6 gate for this job.
   if [[ "$SCORE_ALL_IDS" == *" $id "* ]]; then
     prompt="$prompt Dealbreaker gate: off (this company is score_all in portals.yml). Skip Step 1.6, write the full report and score, and state each hard rule the posting breaks in the report summary."
+  elif [[ -s "$jd_file" && -n "${PROJECT_DIR:-}" && -f "$PROJECT_DIR/lib/shift-fields.mjs" ]]; then
+    # A shift rule ("1st shift only") is decided from the parsed class when the
+    # JD states one (lib/shift-fields.mjs); the worker reads the JD only otherwise.
+    local shift_note
+    shift_note=$(cd "$PROJECT_DIR" && node lib/shift-fields.mjs --gate --jd "$jd_file" 2>/dev/null) || shift_note=""
+    [[ -n "$shift_note" ]] && prompt="$prompt $shift_note"
   fi
 
   local log_file="$LOGS_DIR/${report_num}-${id}.log"
@@ -2571,6 +2577,15 @@ process_offer() {
       local report_file
       for report_file in "${report_matches[@]}"; do
         node "$PROJECT_DIR/backfill-comp.mjs" --apply --file "$report_file" --ats "$ats_comp" 2>/dev/null || true
+      done
+    fi
+
+    # Shift, hours and weekend from the saved JD into the report's Machine
+    # Summary. Best effort: never fails the offer.
+    local shift_report
+    if [[ -n "${PROJECT_DIR:-}" ]]; then
+      for shift_report in "${report_matches[@]}"; do
+        node "$PROJECT_DIR/backfill-shifts.mjs" --apply --file "$shift_report" >/dev/null 2>&1 || true
       done
     fi
 

@@ -27,6 +27,7 @@ import { postingHref, postingLabel } from "@/lib/posting-url.mjs";
 import type { CompFields } from "@/lib/comp-server";
 import { SOURCE_FILTERS, formatMoney, payRange, sourceFilterKey } from "@/lib/comp.mjs";
 import { PayRange } from "@/components/pay-range";
+import { ShiftLine } from "@/components/shift-line";
 import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
 import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave } from "@/lib/status-save-hold.mjs";
@@ -1549,6 +1550,7 @@ const TrackerRow = memo(function TrackerRow({
       </td>
       <td className="px-4 py-3 text-muted max-sm:hidden">
         <PayRange comp={comp} />
+        <ShiftLine comp={comp} />
       </td>
       <td className="whitespace-nowrap px-4 py-3 text-muted">
         <StatusSelect
