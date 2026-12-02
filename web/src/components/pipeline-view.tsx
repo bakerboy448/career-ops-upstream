@@ -16,6 +16,7 @@ import { companyPresentation, companySearchText } from "@/lib/company-presentati
 import { PipelineTableRowsSkeleton } from "@/components/page-loading-skeletons";
 import { startRouteProgress } from "@/components/route-progress";
 import { sortRows } from "@/lib/core/pipeline-sort.mjs";
+import { isReposted, resolveSort } from "@/lib/pipeline-sort.mjs";
 import { PageFrame } from "@/components/page-frame";
 import { isHiddenRow, listedRows, tabHidesRows } from "@/lib/pipeline-freshness.mjs";
 import { PIPELINE_TABS, pipelineQuery, pipelineTab, pipelineTabCounts, rowOnPipelineTab, tabStripScrollLeft, trackerDetailHref } from "@/lib/pipeline-navigation.mjs";
@@ -170,8 +171,9 @@ export function PipelineView({
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
   const pSort = params.get("sort") ?? "";
-  const sortKey: SortKey = (SORT_KEYS as readonly string[]).includes(pSort) ? (pSort as SortKey) : "score";
-  const sortDir: 1 | -1 = params.get("dir") === "1" ? 1 : -1;
+  const resolvedSort = resolveSort(pSort, params.get("dir"), SORT_KEYS);
+  const sortKey = resolvedSort.key as SortKey;
+  const sortDir = resolvedSort.dir;
   const pPay = parseFloat(params.get("pay") ?? "");
   const payFilter: number | null = Number.isFinite(pPay) && pPay > 0 ? pPay : null;
   const pConf = parseFloat(params.get("conf") ?? "");
@@ -1410,6 +1412,7 @@ const TrackerRow = memo(function TrackerRow({
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">Closes {r.closesAt}</span>
           ) : null}
+          {isReposted(r) && <Badge tone="info" title={`Reposted ${r.repostedAt}`}>Reposted</Badge>}
           {posting && (
             <a
               href={posting}
