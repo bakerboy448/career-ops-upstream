@@ -86,6 +86,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         inboxAges={inboxAges}
         inbox={fitted ? fitted.jobs : null}
         inboxCount={pending.length}
+        scoringCounts={health.scoring.counts}
         inboxFitError={fitted?.error ?? null}
         payFloor={profile.floor}
         payCurrency={profile.currency}
