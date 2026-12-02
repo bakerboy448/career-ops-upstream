@@ -120,6 +120,7 @@ export function PipelineView({
   applications,
   inbox,
   inboxCount,
+  scoringCounts,
   inboxFitError = null,
   payFloor = null,
   payCurrency = "USD",
@@ -136,6 +137,8 @@ export function PipelineView({
   applications: Application[];
   inbox: InboxJob[] | null;
   inboxCount: number;
+  /** Pending URLs by scorer state. Only `unscored` reads as "not scored yet". */
+  scoringCounts?: { unscored: number; skipped: number };
   inboxFitError?: string | null;
   /** Profile walk-away floor (annual, profile currency), offered as a Pay filter step. */
   payFloor?: number | null;
@@ -888,7 +891,10 @@ export function PipelineView({
         <div>
           <h1 className="font-display text-2xl tracking-tight text-landing">{t("Pipeline")}</h1>
           <p className="mt-1 text-sm text-muted">
-            <span className="tabular-nums">{inboxCount}</span> not scored yet ·{" "}
+            <span className="tabular-nums">{scoringCounts ? inboxCount - scoringCounts.skipped : inboxCount}</span> not scored yet ·{" "}
+            {scoringCounts && scoringCounts.skipped > 0 && (
+              <><span className="tabular-nums">{scoringCounts.skipped}</span> skipped (reason on each row) ·{" "}</>
+            )}
             <span className="tabular-nums">{visibleApplications.length}</span> tracked ·{" "}
             <span className="tabular-nums">{tabCountOf.EVALUATED ?? 0}</span> waiting for your decision
           </p>
@@ -1621,6 +1627,9 @@ const TrackerRow = memo(function TrackerRow({
             </a>
           )}
         </div>
+        {r.status === "SKIP" && r.notes && (
+          <span className="mt-0.5 block line-clamp-2 text-xs text-faint [overflow-wrap:anywhere]" title={r.notes}>Reason: {r.notes}</span>
+        )}
       </td>
       <td className="px-4 py-3">
         {scoreCell(r.score).scored ? (
