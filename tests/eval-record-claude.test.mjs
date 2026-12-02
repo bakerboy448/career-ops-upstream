@@ -79,7 +79,7 @@ try {
     evidence_freshness: 'not_evaluated', posting_location: null,
     via: null, company_confidential: false, advertised_comp: null, reports_to: 'VP Eng',
     comp_min: null, comp_max: null, comp_currency: null, comp_period: null,
-    comp_type: null, comp_source: 'none', comp_confidence: null,
+    comp_type: null, comp_source: 'none',
     requirement_importance: [{ requirement: 'x', jd_signal: 'quote', evidence: 'stated', importance: 'high', match: 'strong' }],
     risk_summary: {
       legitimacy: 'high_confidence', classification: 'clear', culture: 'pass', interview_redflags: 'not_evaluated',
@@ -105,7 +105,7 @@ try {
   'missing and extra keys, free-text enums, off-schema rows and nested enums are all reported', issues.join('; '));
   check(validateMachineSummary({ ...good, hard_stops: 'none' }).includes('hard_stops not list'), 'list-typed keys must be lists');
   check(validateMachineSummary(null)[0] === 'no Machine Summary YAML', 'absent YAML is one issue');
-  check(validateMachineSummary({ ...good, comp_min: 100000, comp_max: 150000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated', comp_confidence: 'high' }).length === 0,
+  check(validateMachineSummary({ ...good, comp_min: 100000, comp_max: 150000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated' }).length === 0,
     'structured compensation accepts finite numbers and the prompt enums');
   check(validateMachineSummary({ ...good, comp_min: '100000', comp_max: Infinity, comp_period: 'week', comp_source: 'guessed' }).filter(i => /^comp_/.test(i)).length === 4,
     'structured compensation rejects numeric strings, infinity, and undeclared enums');

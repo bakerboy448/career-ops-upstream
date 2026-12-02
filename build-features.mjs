@@ -22,7 +22,7 @@ import { localToday } from './lib/local-today.mjs';
 import { parseScanHistoryLine } from './lib/scan-history-columns.mjs';
 import { deriveTitleLevel } from './lib/title-level.mjs';
 import { loadAppliedRows, recentlyApplied } from './lib/recently-applied.mjs';
-import { COMP_FIELDS, normalizeCompFields, normalizeSalary, readProfileTarget } from './lib/comp-fields.mjs';
+import { COMP_FIELDS, compFromAts, normalizeCompFields, normalizeSalary, readProfileTarget } from './lib/comp-fields.mjs';
 import { homePlace, localizeComp, readHomeLocation } from './lib/pay-bands.mjs';
 
 
@@ -61,42 +61,6 @@ function extractMachineSummary(md) {
 function extractUrl(md) {
   const m = md.match(/^\*\*URL:\*\*\s*(\S+)/m);
   return m ? m[1].trim() : null;
-}
-
-// ---------------------------------------------------------------------------
-// Comp parsing
-// ---------------------------------------------------------------------------
-
-// Parse advertised_comp into {low, high, mid}. Handles $, commas, K notation,
-// multiple dash glyphs, "to"/"and", decimals, "USD"/"per year"/"base", and
-// multi-state / multi-band strings (take the widest low and high seen).
-// "/month" or "per month" values are annualised (x12).
-function parseComp(raw) {
-  if (!raw || typeof raw !== 'string') return { low: null, high: null, mid: null };
-  const text = raw.replace(/[–—]/g, '-'); // en/em dash -> hyphen
-  const monthly = /\/\s*mo(nth)?\b|per month/i.test(text);
-
-  // Match numbers, optionally with K/k suffix. Captures 33,770 | 112000.00 | 123K | 2,000
-  const numRe = /\$?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([Kk])?/g;
-  const values = [];
-  let m;
-  while ((m = numRe.exec(text)) !== null) {
-    let n = parseFloat(m[1].replace(/,/g, ''));
-    if (Number.isNaN(n)) continue;
-    if (m[2]) n *= 1000;               // K suffix
-    else if (n < 1000 && /[Kk]/.test(text)) {
-      // bare small number in a K-context (e.g. "$123K – $228K" second token already handled)
-    }
-    if (monthly) n *= 12;
-    // Ignore obviously non-salary small integers (percentages, "20022", state counts)
-    if (n < 1000) continue;
-    values.push(n);
-  }
-  if (values.length === 0) return { low: null, high: null, mid: null };
-  const low = Math.min(...values);
-  const high = Math.max(...values);
-  const mid = Math.round((low + high) / 2);
-  return { low, high, mid };
 }
 
 // ---------------------------------------------------------------------------
@@ -181,7 +145,9 @@ function buildRow(file, md) {
 
   const company = ms.company ? canonicalCompany(ms.company) : null;
   const role = ms.role ?? null;
-  const stated = normalizeCompFields(ms);
+  // A report scored before comp_* existed: the same parser reads its
+  // advertised_comp, so no second, looser reading of the pay text exists.
+  const stated = normalizeCompFields(ms) ?? (typeof ms.advertised_comp === 'string' ? compFromAts(ms.advertised_comp) : null);
   const local = localizeComp(stated, typeof ms.advertised_comp === 'string' ? ms.advertised_comp : '', HOME);
   const structured = local ? local.fields : stated;
   const compFields = Object.fromEntries(COMP_FIELDS.map((k) => [k, structured ? structured[k] : null]));
@@ -190,15 +156,11 @@ function buildRow(file, md) {
     fxRates: PROFILE.fxRates,
     text: typeof ms.advertised_comp === 'string' ? ms.advertised_comp : '',
   });
-  // comp_low/high/mid feed rescore.mjs and shortlist.mjs. The normalised range
-  // (annual, profile currency, base where the split is known) wins; a comp_*
-  // block that says `none` means no figure; the raw advertised_comp parse is
-  // the fallback only for reports scored before comp_* existed.
+  // comp_low/high/mid feed rescore.mjs and shortlist.mjs: the comparison value
+  // (annual, profile currency), null when nothing comparable is posted.
   const comp = salary
     ? { low: salary.min, high: salary.max, mid: salary.mid }
-    : structured
-      ? { low: null, high: null, mid: null }
-      : parseComp(ms.advertised_comp);
+    : { low: null, high: null, mid: null };
   const pay = (structured && payRecord(structured, { text: typeof ms.advertised_comp === 'string' ? ms.advertised_comp : '', derivedOn: localToday() })) || NO_PAY;
   const archetype = ms.archetype ?? null;
   const url = extractUrl(md);
@@ -237,7 +199,6 @@ function buildRow(file, md) {
     salary_mid: salary ? salary.mid : null,
     salary_currency: salary ? salary.currency : null,
     salary_basis: salary ? salary.basis : null,
-    salary_confidence: salary ? salary.confidence : null,
     salary_posted: salary ? salary.posted : false,
     salary_label: salary ? salary.label : null,
     salary_cited: salary ? salary.cited : null,

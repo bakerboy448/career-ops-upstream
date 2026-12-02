@@ -45,7 +45,7 @@ test('seniority follows classifyTier and is empty without a title', () => {
 
 test('salary cells: range, one-sided, currency, junk', () => {
   assert.deepEqual(salaryCells({ min: 120000.4, max: 160000, currency: 'usd' }),
-    { salary_min: '120000', salary_max: '160000', salary_currency: 'USD' });
+    { salary_min: '120000.4', salary_max: '160000', salary_currency: 'USD' });
   assert.deepEqual(salaryCells({ max: 90000 }), { salary_min: '', salary_max: '90000', salary_currency: '' });
   const empty = { salary_min: '', salary_max: '', salary_currency: '' };
   assert.deepEqual(salaryCells({ min: 0, max: 0, currency: 'USD' }), empty);
@@ -60,13 +60,13 @@ test('payCellsForOffer: a range the description states is saved verbatim', () =>
   assert.equal(c.salary_currency, 'USD');
   assert.equal(c.pay_raw, '$185,000 - $245,000 per year');
   assert.equal(c.pay_source, 'posted range in the JD');
-  assert.equal(c.pay_confidence, 'exact posted');
+  assert.equal('pay_confidence' in c, false);
 });
 
-test('payCellsForOffer: hourly text is flagged and annualised, raw text kept', () => {
+test('payCellsForOffer: hourly text stays hourly, raw text kept', () => {
   const c = payCellsForOffer({ description: 'Pay: $45.50 - $60 per hour' });
   assert.equal(c.period_original, 'hour');
-  assert.equal(c.pay_confidence, 'parsed with assumptions');
+  assert.deepEqual([c.salary_min, c.salary_max], ['45.5', '60']);
   assert.equal(c.pay_raw, '$45.50 - $60 per hour');
 });
 

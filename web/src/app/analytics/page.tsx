@@ -56,7 +56,7 @@ function SearchStatsView({ applications }: { applications: Application[] }) {
 
 const SOURCE_ROWS: { key: "all" | "posted"; label: string; badge?: string }[] = [
   { key: "all", label: "All posted ranges" },
-  { key: "posted", label: "Posted (pay-transparency)", badge: "jd_stated" },
+  { key: "posted", label: "Posted", badge: "jd_stated" },
 ];
 
 function CompensationSection({

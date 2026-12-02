@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { migrateRoot, annualizeRange, migrateScanHistoryText } from '../migrate-records.mjs';
+import { migrateRoot, postedFromRaw, migrateScanHistoryText } from '../migrate-records.mjs';
 import { SCAN_HISTORY_COLUMNS } from '../lib/scan-history-columns.mjs';
 import { buildLocationFilter } from '../scan.mjs';
 
@@ -30,7 +30,7 @@ test('migration rewrites every store, then a second pass changes nothing', async
   const root = fixture();
   try {
     const first = await migrateRoot(root, { apply: true, rebuild: false });
-    assert.equal(first.stores['data/scan-history.tsv'].salaryAnnualized, 1);
+    assert.equal(first.stores['data/scan-history.tsv'].salaryRestored, 0);
     const lines = readFileSync(path.join(root, 'data/scan-history.tsv'), 'utf8').trim().split('\n');
     assert.equal(lines[0], SCAN_HISTORY_COLUMNS.join('\t'));
     const r1 = Object.fromEntries(SCAN_HISTORY_COLUMNS.map((c, i) => [c, lines[1].split('\t')[i]]));
@@ -39,7 +39,7 @@ test('migration rewrites every store, then a second pass changes nothing', async
     assert.equal(r1.location, 'Evanston, IL');
     assert.equal(r1.metro, 'Chicago, IL');
     assert.equal(r1.remote, 'hybrid');
-    assert.equal(r1.salary_min, '45760');
+    assert.equal(r1.salary_min, '22');
     assert.equal(r1.title, 'Sr. Teller');
     assert.equal(r1.title_level, 'Sr');
     const r2 = Object.fromEntries(SCAN_HISTORY_COLUMNS.map((c, i) => [c, lines[2].split('\t')[i]]));
@@ -53,7 +53,7 @@ test('migration rewrites every store, then a second pass changes nothing', async
     assert.match(jd, /company: "Bank of America"/);
     assert.match(jd, /location: "Chicago, IL"\nmetro: "Chicago, IL"\nremote: ""/);
     assert.match(jd, /title_level: "Sr"/);
-    assert.match(jd, /salary_min: "45760"/);
+    assert.match(jd, /salary_min: "22"/);
 
     const second = await migrateRoot(root, { apply: true, rebuild: false });
     for (const [store, v] of Object.entries(second.stores)) assert.ok(!v.changed && !v.filesChanged, `${store} changed on re-run`);
@@ -68,10 +68,11 @@ test('report comp_source jd_transparency_law is reclassified to jd_stated', asyn
   assert.equal(migrateReportText(out).text, out);
 });
 
-test('annualizeRange: only a 7..500 range is hourly', () => {
-  assert.deepEqual(annualizeRange('18', '20'), ['37440', '41600', true]);
-  assert.deepEqual(annualizeRange('90000', '120000'), ['90000', '120000', false]);
-  assert.deepEqual(annualizeRange('', ''), ['', '', false]);
+test('postedFromRaw: the figures as given, with no inferred period', () => {
+  assert.deepEqual(postedFromRaw('employer careers API', '18-20 USD', 'hour'), { min: '18', max: '20', period: '' });
+  assert.deepEqual(postedFromRaw('employer careers API', '90000', 'year', { maxOnly: true }), { min: '', max: '90000', period: '' });
+  assert.deepEqual(postedFromRaw('posted range in the JD', '$45.50 - $60 per hour', 'hour'), { min: '45.5', max: '60', period: 'hour' });
+  assert.equal(postedFromRaw('employer careers API', '', 'hour'), null);
 });
 
 test('location filter: a suburb passes an allow entry for its metro', () => {

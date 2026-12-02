@@ -4,7 +4,9 @@
  *
  * Reads each reports/*.md, derives the pay range from the report's own text
  * (lib/comp-fields.mjs: Machine Summary `advertised_comp` first, then Block D),
- * and writes the seven comp_* keys into its `## Machine Summary` fence.
+ * and writes the six comp_* keys into its `## Machine Summary` fence. A
+ * stale comp_confidence line is removed, and a comp_period the posted text
+ * does not state is cleared to null.
  * Deterministic regex parsing, no LLM calls, no network.
  *
  * Dry-run is the default: it prints counts and every ambiguous row and writes
@@ -37,7 +39,7 @@ const REPORT_NAME_RE = /^\d{3,}-(?!\d{2}-\d{2}-).+\.md$/;
 /** Scan a reports directory. Pure except for the optional write. */
 export function backfillReports(dir, { apply = false } = {}) {
   const files = readdirSync(dir).filter((f) => REPORT_NAME_RE.test(f) && !/-RESERVED\.md$/.test(f)).sort();
-  const counts = { total: files.length, parsed: 0, ambiguous: 0, none: 0, structured: 0, no_machine_summary: 0, written: 0, estimate_cleared: 0, posted: 0 };
+  const counts = { total: files.length, parsed: 0, ambiguous: 0, none: 0, structured: 0, no_machine_summary: 0, written: 0, would_change: 0, estimate_cleared: 0, posted: 0 };
   const rows = [];
   for (const f of files) {
     const path = join(dir, f);
@@ -52,6 +54,8 @@ export function backfillReports(dir, { apply = false } = {}) {
       if (next === null) {
         counts.no_machine_summary++;
         row.unwritable = true;
+      } else if (next !== md && !apply) {
+        counts.would_change++;
       } else if (apply && next !== md) {
         writeFileAtomic(path, next);
         counts.written++;
@@ -81,8 +85,8 @@ export function applyAtsComp(path, atsText, { apply = false } = {}) {
 
 function fmt(fields) {
   if (!fields || fields.comp_min == null) return '';
-  const { comp_min: lo, comp_max: hi, comp_currency: c, comp_period: p, comp_type: t, comp_source: s, comp_confidence: k } = fields;
-  return `${lo}-${hi} ${c ?? '?'}/${p} ${t} [${s}, ${k}]`;
+  const { comp_min: lo, comp_max: hi, comp_currency: c, comp_period: p, comp_type: t, comp_source: s } = fields;
+  return `${lo}-${hi} ${c ?? 'currency not stated'}/${p ?? 'period not stated'} ${t} [${s}]`;
 }
 
 function main() {
@@ -117,7 +121,7 @@ function main() {
     for (const e of r.evidence) console.log(`      > ${String(e).slice(0, 200)}`);
   }
   console.log(`\nreports: ${counts.total}  parsed: ${counts.parsed}  ambiguous: ${counts.ambiguous}  none: ${counts.none}  already structured: ${counts.structured}`);
-  console.log(`no Machine Summary fence (cannot write): ${counts.no_machine_summary}  written: ${counts.written}`);
+  console.log(`no Machine Summary fence (cannot write): ${counts.no_machine_summary}  written: ${counts.written}  would change (dry-run): ${counts.would_change}`);
   console.log(`posted pay: ${counts.posted}  estimates cleared to not posted: ${counts.estimate_cleared}`);
   if (!apply) console.log('dry-run: nothing written. Re-run with --apply to write.');
 }

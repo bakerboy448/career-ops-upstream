@@ -35,7 +35,6 @@ const row = (over = {}) => ({
   comp_period: "year",
   comp_type: "base",
   comp_source: "jd_stated",
-  comp_confidence: "high",
   ...over,
 });
 
@@ -51,8 +50,8 @@ test("annualize: yearly unchanged, hourly x 2080, junk null", () => {
 test("payRange: annualized range with midpoint and hourly flag", () => {
   assert.deepEqual(payRange(row()), {
     min: 150000, max: 200000, mid: 175000, currency: "USD", hourly: false, source: "jd_stated",
-    basis: "base", confidence: 1, converted: false, normalized: false, posted: true, flags: [], cited: null,
-    paySource: null, payConfidence: null, periodOriginal: null, location: null, bands: [],
+    basis: "base", converted: false, fxRate: null, fxDate: null, normalized: false, posted: true, flags: [], cited: null,
+    paySource: null, periodOriginal: null, location: null, bands: [],
   });
   const h = payRange(row({ comp_min: 40, comp_max: 50, comp_period: "hour" }));
   assert.equal(h.min, 83200);
@@ -157,14 +156,16 @@ test("payRange: the core's normalised salary_* columns win over raw comp_*", () 
   const r = payRange(row({
     comp_min: 100000, comp_max: 120000, comp_currency: "CAD",
     salary_min: 72000, salary_max: 86400, salary_mid: 79200, salary_currency: "USD",
-    salary_basis: "base", salary_confidence: 0.77,
+    salary_basis: "base", salary_confidence: 0.77, pay_fx_rate: 0.72, pay_fx_date: "2026-12-01",
   }));
   assert.equal(r.min, 72000);
   assert.equal(r.max, 86400);
   assert.equal(r.mid, 79200);
   assert.equal(r.currency, "USD");
   assert.equal(r.converted, true);
-  assert.equal(r.confidence, 0.77);
+  assert.equal("confidence" in r, false);
+  assert.equal(r.fxRate, 0.72);
+  assert.equal(r.fxDate, "2026-12-01");
   assert.equal(r.normalized, true);
   // An hourly posting normalised by the core keeps its hourly marker.
   const h = payRange(row({ comp_min: 40, comp_max: 50, comp_period: "hour", salary_min: 83200, salary_max: 104000, salary_mid: 93600, salary_currency: "USD" }));
@@ -198,7 +199,7 @@ test("salaryView: groups by role, company and location against the profile targe
   const v = salaryView(rows, profile);
   assert.equal(v.groupBy, "role");
   // The estimate row (Beta) is no pay value.
-  assert.deepEqual(v.counts, { total: 5, withPay: 2, noPay: 2, otherCurrency: 1, filteredOut: 0 });
+  assert.deepEqual(v.counts, { total: 5, withPay: 2, noPay: 2, notCompared: 0, otherCurrency: 1, filteredOut: 0 });
   assert.equal(v.floor, 180000);
   assert.equal(v.reachFloor, 1);
   assert.equal(v.meetTarget, 1);
@@ -221,8 +222,6 @@ test("salaryView: groups by role, company and location against the profile targe
   assert.equal(salaryView(rows, profile, { status: "applied" }).shown, 1);
   assert.equal(salaryView(rows, profile, { q: "beta" }).shown, 0);
   assert.equal(salaryView(rows, profile, { location: "new york" }).shown, 0);
-  // A posted range always clears a confidence floor.
-  assert.equal(salaryView(rows, profile, { minConfidence: 0.5 }).shown, 2);
   // Rows come back highest midpoint first.
   assert.deepEqual(v.rows.map((r) => r.id), ["1", "2"]);
 });
@@ -236,7 +235,7 @@ test("posted ranges are one primary source in the UI", () => {
   assert.equal(sourceFilterKey("est"), null);
   assert.equal(sourceFilterKey("bogus"), null);
   const wide = payRange(row({ comp_min: 100000, comp_max: 220000, salary_min: 100000, salary_max: 220000, salary_mid: 160000,
-    salary_currency: "USD", salary_confidence: 1, salary_flags: "wide_range", comp_cited: "$100,000 - $220,000" }));
+    salary_currency: "USD", salary_flags: "wide_range", comp_cited: "$100,000 - $220,000" }));
   assert.equal(wide.posted, true);
   assert.equal(wide.min, 100000);
   assert.equal(wide.max, 220000);
@@ -258,7 +257,7 @@ test("payRange carries the matched location band and every posted band", () => {
   assert.equal(formatPayRange(r), "$183K-$208K");
   assert.equal(r.location, "Riverwoods, IL");
   assert.equal(r.bands.length, 3);
-  const plain = payRange({ comp_source: "jd_stated", comp_min: 150000, comp_max: 200000, comp_period: "year", pay_bands: "not json" });
+  const plain = payRange({ comp_source: "jd_stated", comp_min: 150000, comp_max: 200000, comp_currency: "USD", comp_period: "year", pay_bands: "not json" });
   assert.equal(plain.location, null);
   assert.deepEqual(plain.bands, []);
 });

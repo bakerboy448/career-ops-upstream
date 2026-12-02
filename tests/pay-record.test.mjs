@@ -3,22 +3,22 @@ import assert from 'node:assert/strict';
 import { payRecord, providerPay, clearsFloor, paySourceOf, periodOriginal } from '../lib/pay-record.mjs';
 import { payCells } from '../lib/offer-fields.mjs';
 
-const fields = (o) => ({ comp_min: 100000, comp_max: 140000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated', comp_confidence: 'high', ...o });
+const fields = (o) => ({ comp_min: 100000, comp_max: 140000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated', ...o });
 
-test('posted range: annual base, exact, source is the JD even when a law forced the disclosure', () => {
+test('posted range: annual base, source is the JD even when a law forced the disclosure', () => {
   for (const comp_source of ['jd_stated', 'jd_transparency_law']) {
     const r = payRecord(fields({ comp_source }), { text: '$100,000 - $140,000 per year' });
     assert.equal(r.pay_source, 'posted range in the JD');
-    assert.equal(r.pay_confidence, 'exact posted');
+    assert.equal('pay_confidence' in r, false);
     assert.deepEqual([r.pay_min, r.pay_max, r.pay_mid, r.period_original, r.pay_type], [100000, 140000, 120000, 'year', 'base']);
     assert.equal(r.pay_raw, '$100,000 - $140,000 per year');
   }
   assert.equal(paySourceOf('jd_stated', 'The pay transparency disclosure for this role: $1-$2'), 'pay-transparency disclosure on the posting');
 });
 
-test('hourly is x2080 with assumptions flagged; the original period is kept', () => {
+test('a stated hourly figure is x2080 in the record; the original period is kept', () => {
   const r = payRecord(fields({ comp_min: 59, comp_max: 89, comp_period: 'hour' }), { text: '$59 - $89 per hour' });
-  assert.deepEqual([r.pay_min, r.pay_max, r.period_original, r.pay_confidence], [122720, 185120, 'hour', 'parsed with assumptions']);
+  assert.deepEqual([r.pay_min, r.pay_max, r.period_original], [122720, 185120, 'hour']);
   assert.equal(periodOriginal('$9,000 per month', 'year'), 'month');
   assert.equal(periodOriginal('$2,000 weekly', 'year'), 'week');
   assert.equal(periodOriginal('$500 per day', 'year'), 'day');
@@ -35,7 +35,7 @@ test('types, estimates and absent pay', () => {
   assert.equal(payRecord(fields({ comp_type: 'ote' }), { text: '$100k-$140k OTE' }).pay_type, 'OTE');
   assert.equal(payRecord(fields({ comp_type: 'total' }), { text: '' }).pay_type, 'total comp');
   assert.equal(payRecord(fields(), { text: '$100k-$140k plus annual bonus' }).pay_type, 'base+bonus');
-  assert.equal(payRecord(fields({ comp_source: 'estimate', comp_confidence: 'low' }), { text: '' }), null);
+  assert.equal(payRecord(fields({ comp_source: 'estimate' }), { text: '' }), null);
   assert.equal(payRecord(fields({ comp_source: 'none', comp_min: null, comp_max: null }), { text: 'competitive' }), null);
 });
 
@@ -61,9 +61,9 @@ test('floor check: posted pay is judged on pay_max, other pay on pay_mid; unknow
 
 test('provider salary cells carry the first-class pay fields', () => {
   const hourly = payCells({ min: 22, max: 33, currency: 'usd' });
-  assert.deepEqual([hourly.salary_min, hourly.period_original, hourly.pay_source, hourly.pay_confidence, hourly.pay_raw], ['45760', 'hour', 'employer careers API', 'parsed with assumptions', '22-33 USD']);
+  assert.deepEqual([hourly.salary_min, hourly.period_original, hourly.pay_source, hourly.pay_raw], ['22', '', 'employer careers API', '22-33 USD']);
   const annual = payCells({ min: 95000, max: 125000, currency: 'USD' });
-  assert.deepEqual([annual.pay_mid, annual.period_original, annual.pay_confidence], ['110000', 'year', 'exact posted']);
+  assert.deepEqual([annual.pay_mid, annual.period_original], ['110000', '']);
   assert.equal(payCells(null).pay_source, '');
   assert.equal(providerPay({ min: '95000', max: '125000', currency: 'USD' }).pay_mid, 110000);
 });

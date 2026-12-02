@@ -161,7 +161,7 @@ Candidates hired to work in other locations will be subject to the pay range ass
 
 // localizeComp rewrites only the comp_* range of a posted, location-banded figure.
 {
-  const fields = { comp_min: 182500, comp_max: 249900, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated', comp_confidence: 'high' };
+  const fields = { comp_min: 182500, comp_max: 249900, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated' };
   const loc = localizeComp(fields, MULTI_ADV, CHICAGO);
   check(loc && loc.fields.comp_min === 182500 && loc.fields.comp_max === 208300 && loc.fields.comp_type === 'base' && loc.label === 'Riverwoods, IL' && loc.bands.length === 4,
     'localizeComp: posted fields take the home band');
@@ -206,7 +206,6 @@ comp_currency: "USD"
 comp_period: "year"
 comp_type: "base"
 comp_source: "jd_stated"
-comp_confidence: "high"
 \`\`\`
 `);
     const { payForReport, SALARY_COLUMNS } = await import(new URL('../tracker.mjs', import.meta.url).href);
@@ -229,7 +228,7 @@ comp_confidence: "high"
   const { readFileSync } = await import('fs');
   const { planPayBands } = await import(new URL('../backfill-pay-bands.mjs', import.meta.url).href);
   const root = mkdtempSync(join(tmpdir(), 'pay-bands-backfill-'));
-  const summary = (adv, min, max) => `# Evaluation: Acme — Manager\n\n## Machine Summary\n\n\`\`\`yaml\ncompany: "Acme"\nrole: "Manager"\nadvertised_comp: "${adv}"\ncomp_min: ${min}\ncomp_max: ${max}\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\ncomp_source: "jd_stated"\ncomp_confidence: "high"\n\`\`\`\n`;
+  const summary = (adv, min, max) => `# Evaluation: Acme — Manager\n\n## Machine Summary\n\n\`\`\`yaml\ncompany: "Acme"\nrole: "Manager"\nadvertised_comp: "${adv}"\ncomp_min: ${min}\ncomp_max: ${max}\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\ncomp_source: "jd_stated"\n\`\`\`\n`;
   try {
     mkdirSync(join(root, 'config'));
     mkdirSync(join(root, 'reports'));

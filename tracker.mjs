@@ -302,18 +302,27 @@ export function openDb(DatabaseSync, path = defaultDbPath()) {
 
 const COMP_COLUMN_TYPES = {
   comp_min: 'REAL', comp_max: 'REAL', comp_currency: 'TEXT', comp_period: 'TEXT',
-  comp_type: 'TEXT', comp_source: 'TEXT', comp_confidence: 'TEXT',
+  comp_type: 'TEXT', comp_source: 'TEXT',
 };
+
+// Columns an older index carries that no sync writes any more.
+const RETIRED_COLUMNS = ['comp_confidence', 'salary_confidence', 'pay_confidence'];
 
 /**
  * Add the structured pay-range columns to an index created before they
- * existed. Idempotent: only missing columns are added, so it runs on every
- * open. Returns the number of columns added. Values come from each report's
- * Machine Summary on the next sync.
+ * existed, and drop the retired ones it still carries. Idempotent: it only
+ * acts on columns PRAGMA table_info shows missing or retired, so a migrated
+ * index costs one PRAGMA per open. Returns the number of columns changed.
+ * Values come from each report's Machine Summary on the next sync.
  */
 export function migrateCompColumns(db) {
   const have = new Set(db.prepare('PRAGMA table_info(applications)').all().map((c) => c.name));
   let added = 0;
+  for (const col of RETIRED_COLUMNS) {
+    if (!have.has(col)) continue;
+    db.exec(`ALTER TABLE applications DROP COLUMN ${col}`);
+    added++;
+  }
   for (const col of COMP_FIELDS) {
     if (have.has(col)) continue;
     db.exec(`ALTER TABLE applications ADD COLUMN ${col} ${COMP_COLUMN_TYPES[col]}`);
@@ -329,22 +338,22 @@ export function migrateCompColumns(db) {
 
 /**
  * Normalised salary (lib/comp-fields.mjs normalizeSalary: annual, profile
- * currency, base where an OTE split is stated; confidence 1 for a posted
- * range, 0.3-0.4 for an estimate), the posting's location from
+ * currency, base where an OTE split is stated; a comparison value only, null
+ * when the posting states no period or currency), the posting's location from
  * data/scan-history.tsv, the posted text it came from (comp_cited) and its
  * descriptive flags (wide_range, total_comp, ote, hourly, ...). Derived on
  * every sync.
  */
 export const SALARY_COLUMN_TYPES = {
   salary_min: 'REAL', salary_max: 'REAL', salary_mid: 'REAL', salary_currency: 'TEXT',
-  salary_basis: 'TEXT', salary_confidence: 'REAL', location: 'TEXT', metro: 'TEXT', title_level: 'TEXT',
+  salary_basis: 'TEXT', location: 'TEXT', metro: 'TEXT', title_level: 'TEXT',
   pay_min: 'REAL', pay_max: 'REAL', pay_mid: 'REAL', pay_currency: 'TEXT',
-  pay_usd_min: 'REAL', pay_usd_max: 'REAL', pay_usd_mid: 'REAL', pay_fx_source: 'TEXT', pay_fx_date: 'TEXT',
-  period_original: 'TEXT', pay_type: 'TEXT', pay_source: 'TEXT', pay_confidence: 'TEXT', pay_raw: 'TEXT',
+  pay_usd_min: 'REAL', pay_usd_max: 'REAL', pay_usd_mid: 'REAL', pay_fx_source: 'TEXT', pay_fx_date: 'TEXT', pay_fx_rate: 'REAL',
+  period_original: 'TEXT', pay_type: 'TEXT', pay_source: 'TEXT', pay_raw: 'TEXT',
   comp_cited: 'TEXT', salary_flags: 'TEXT', pay_location: 'TEXT', pay_bands: 'TEXT',
 };
 export const SALARY_COLUMNS = Object.keys(SALARY_COLUMN_TYPES);
-const PAY_KEYS = ['pay_min', 'pay_max', 'pay_mid', 'pay_currency', 'pay_usd_min', 'pay_usd_max', 'pay_usd_mid', 'pay_fx_source', 'pay_fx_date', 'period_original', 'pay_type', 'pay_source', 'pay_confidence', 'pay_raw'];
+const PAY_KEYS = ['pay_min', 'pay_max', 'pay_mid', 'pay_currency', 'pay_usd_min', 'pay_usd_max', 'pay_usd_mid', 'pay_fx_source', 'pay_fx_date', 'pay_fx_rate', 'period_original', 'pay_type', 'pay_source', 'pay_raw'];
 
 /** url-key -> location from data/scan-history.tsv (its `location` column). Empty map when absent. */
 export function loadScanLocations(root = getCareerOpsRoot()) {
@@ -405,7 +414,6 @@ export function payForReport(reportCell, { profile, locations, home = null, role
     salary ? salary.mid : null,
     salary ? salary.currency : null,
     salary ? salary.basis : null,
-    salary ? salary.confidence : null,
     location,
     location ? metroOfLocation(location) || null : null,
     deriveTitleLevel(role) || null,

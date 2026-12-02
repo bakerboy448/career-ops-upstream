@@ -558,6 +558,4 @@ cover_letter:
 #   compensation:
 #     current_fallback:      # used only when neither `current:` nor modes/_profile.md parses
 #       { base: 162000, bonus_pct: 24, match_pct: 6, pto_days: 24, commute_days: 3 }
-#     estimate_defaults:     # fills a role component the posting does not state
-#       { bonus_pct: 10, match_pct: 4, health: 12000, pto_days: 15, commute_monthly: 0, equity: 0 }
 #     match_baseline_pct: 6  # flag roles whose 401k match is below this

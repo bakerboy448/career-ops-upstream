@@ -4,22 +4,19 @@
  *
  * Combines three signals per role into one ranked apply-list:
  *   1. fit score   — rescore.mjs's deterministic decision-tree re-scorer
- *   2. comp value  — all-in-comp.mjs's all-in calculator vs AJ's current package
+ *   2. comp        — the posted pay against the profile floor and target
+ *      (rescore.mjs classifyComp), shown with the posting's own pay text
  *   3. culture/stability — company_type + is_canadian + ic_vs_mgmt, already
  *      folded into the fit score by rescore.mjs (rules 8-10), surfaced here
  *      as flags so the "why apply" line is self-explanatory.
  *
  * rescore.mjs has no exports (it calls main() unconditionally at module
  * scope), so its score is consumed by spawning `node rescore.mjs --json` and
- * parsing stdout rather than importing it. all-in-comp.mjs DOES export
- * loadCurrentPackage/computeAllIn — those are imported and reused directly
- * for all comp math; this script never re-derives the all-in formula.
+ * parsing stdout rather than importing it.
  *
- * A role's advertised_comp only ever yields a midpoint (comp_mid) with no
- * disclosed 401k match / health / PTO, so every all-in figure here is
- * necessarily an ESTIMATE built from all-in-comp.mjs's own documented
- * defaults (10% bonus, 4% match, $12K health, 15 PTO days — see its USAGE
- * text). That estimate is always labeled "(est.)" in output.
+ * A posting states base pay at most; it does not state 401k match, health or
+ * PTO, so no all-in figure is built for a role. Pay that is not posted is
+ * "pay not posted", never filled in.
  *
  * Usage:
  *   node shortlist.mjs --summary [--min 3.5] [--top N]
@@ -32,10 +29,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { loadCurrentPackage, computeAllIn } from './all-in-comp.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { recentlyAppliedLabel } from './lib/recently-applied.mjs';
-import { readScoringWeights, readPackageConstants } from './lib/scoring-profile.mjs';
+import { readScoringWeights } from './lib/scoring-profile.mjs';
+import { classifyComp } from './rescore.mjs';
+import { isPosted } from './lib/comp-fields.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // features.json is USER-layer derived data: resolve at the DATA root (== code
@@ -43,9 +41,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FEATURES_PATH = path.join(getCareerOpsRoot(), 'data', 'features.json');
 
 const DEFAULT_MIN_FIT = readScoringWeights(getCareerOpsRoot()).apply_bar; // rescore's PURSUE cutoff
-
-// Role estimates use the same defaults all-in-comp.mjs fills in (profile.yml compensation.estimate_defaults).
-const COMP_ESTIMATE_DEFAULTS = readPackageConstants(getCareerOpsRoot()).estimate;
 
 const USAGE = `Usage: node shortlist.mjs [options]
 
@@ -97,29 +92,21 @@ function loadFeaturesByReportNum() {
   return byNum;
 }
 
-// --- comp verdict for one role, reusing all-in-comp.mjs's computeAllIn ---
-function compVerdict(row, currentAllIn) {
-  if (row.comp_mid == null) {
-    return { status: 'unknown', label: 'comp unknown', allIn: null, delta: null };
-  }
-  const est = computeAllIn({ base: row.comp_mid, ...COMP_ESTIMATE_DEFAULTS });
-  const delta = est.allIn - currentAllIn;
-  const reachesFloor = delta >= 0;
-  return {
-    status: reachesFloor ? 'meets' : 'below',
-    label: `${fmtUSD(est.allIn)} (est.), ${fmtDeltaUSD(delta)} vs current`,
-    allIn: est.allIn,
-    delta,
-  };
-}
+const BUCKET_LABEL = {
+  belowFloor: 'below the floor',
+  meetsFloor: 'clears the floor',
+  aboveTarget: 'at or above target',
+  noTarget: 'no floor in config/profile.yml',
+  unknown: 'period or currency not stated',
+};
 
-function fmtUSD(n) {
-  return `$${Math.round(n).toLocaleString('en-US')}`;
-}
-
-function fmtDeltaUSD(n) {
-  const sign = n >= 0 ? '+' : '-';
-  return `${sign}${fmtUSD(Math.abs(n))}`;
+// --- comp verdict for one role: the posted pay against the profile ---
+export function compVerdict(feat, profile) {
+  const text = typeof feat?.advertised_comp === 'string' ? feat.advertised_comp.trim() : '';
+  if (!isPosted(feat?.comp_source) || !text) return { status: 'unknown', bucket: 'unknown', posted: null, label: 'pay not posted' };
+  const bucket = classifyComp(feat, profile);
+  const status = bucket === 'belowFloor' ? 'below' : bucket === 'meetsFloor' || bucket === 'aboveTarget' ? 'meets' : 'unknown';
+  return { status, bucket, posted: text, label: `${text} (${BUCKET_LABEL[bucket]})` };
 }
 
 function flagsFor(row) {
@@ -132,8 +119,7 @@ function flagsFor(row) {
 // "why apply" — top rescore reason (already magnitude-sorted) + comp verdict.
 function whyApply(row, comp) {
   const topReason = row.reasons?.[0] || 'fit score above bar';
-  const compPart = comp.status === 'unknown' ? 'comp unknown' : comp.label;
-  return `${topReason}; ${compPart}`;
+  return `${topReason}; ${comp.label}`;
 }
 
 // The evaluation report's final_decision carries hard stops (travel, location,
@@ -145,9 +131,6 @@ export function reportSkipped(feat) {
 function buildShortlist({ minFit, topN, includeSkipped = false }) {
   const scored = runRescore();
   const featuresByNum = loadFeaturesByReportNum();
-  const current = loadCurrentPackage();
-  const currentComp = computeAllIn(current);
-  const currentAllIn = currentComp.allIn;
 
   // Filter on the score threshold alone: rescore.mjs's own PURSUE/SKIP label
   // is fixed at its internal 3.5 bar, so gating on it too would make --min
@@ -158,7 +141,7 @@ function buildShortlist({ minFit, topN, includeSkipped = false }) {
   let rows = kept
     .map((r) => {
       const feat = featuresByNum.get(r.report_num) || {};
-      const comp = compVerdict(r, currentAllIn);
+      const comp = compVerdict(feat);
       const fitYesCompNo = comp.status === 'below' || comp.status === 'unknown';
       return {
         report_num: r.report_num,
@@ -173,8 +156,8 @@ function buildShortlist({ minFit, topN, includeSkipped = false }) {
         recently_applied: feat.recently_applied ?? null,
         advertised_comp: feat.advertised_comp ?? null,
         comp_mid: r.comp_mid ?? null,
-        all_in_estimate: comp.allIn,
-        all_in_delta_vs_current: comp.delta,
+        comp_label: comp.label,
+        comp_bucket: comp.bucket,
         comp_status: comp.status, // 'meets' | 'below' | 'unknown'
         fit_yes_comp_no: fitYesCompNo,
         why_apply: whyApply(r, comp),
@@ -184,17 +167,16 @@ function buildShortlist({ minFit, topN, includeSkipped = false }) {
 
   // rescore.mjs already sorts by new_score desc, delta desc; re-sort here to
   // keep the contract explicit and independent of upstream ordering changes.
-  rows.sort((a, b) => b.fit_score - a.fit_score || (b.all_in_delta_vs_current ?? -Infinity) - (a.all_in_delta_vs_current ?? -Infinity));
+  rows.sort((a, b) => b.fit_score - a.fit_score || (b.comp_mid ?? -Infinity) - (a.comp_mid ?? -Infinity));
 
   if (topN && Number.isFinite(topN)) rows = rows.slice(0, topN);
 
-  return { rows, currentAllIn, currentSource: current.source, minFit, topN: topN ?? null, skippedByReport };
+  return { rows, minFit, topN: topN ?? null, skippedByReport };
 }
 
-function printSummary({ rows, currentAllIn, currentSource, minFit, topN, skippedByReport = 0 }) {
+function printSummary({ rows, minFit, topN, skippedByReport = 0 }) {
   const title = topN ? `APPLY SHORTLIST — top ${Math.min(topN, rows.length)}` : `APPLY SHORTLIST — ${rows.length} role(s)`;
   console.log(`\n${title} (fit >= ${minFit})`);
-  console.log(`Current all-in package (est.): ${fmtUSD(currentAllIn)} [source: ${currentSource}]`);
   if (skippedByReport) console.log(`Excluded ${skippedByReport} role(s) whose report decided Skip (--include-skipped to show).`);
   console.log('');
 
@@ -205,7 +187,7 @@ function printSummary({ rows, currentAllIn, currentSource, minFit, topN, skipped
 
   rows.forEach((r, i) => {
     const rank = `${i + 1}.`.padEnd(4);
-    const compLabel = r.comp_status === 'unknown' ? 'comp unknown' : `${fmtUSD(r.all_in_estimate)} (est., ${fmtDeltaUSD(r.all_in_delta_vs_current)})`;
+    const compLabel = r.comp_label;
     const warn = r.fit_yes_comp_no ? '  [!] fit-yes / comp-no' : '';
     console.log(`${rank}${r.fit_score.toFixed(1)}  #${r.report_num}  ${r.company} — ${r.role}${warn}`);
     console.log(`     ${r.flags}  |  ${compLabel}`);

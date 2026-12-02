@@ -52,12 +52,12 @@ Plan.
 
 const emitted = report({
   adv: '"$150K-$200K"',
-  comp: 'comp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\ncomp_source: "jd_stated"\ncomp_confidence: "high"\n',
+  comp: 'comp_min: 150000\ncomp_max: 200000\ncomp_currency: "USD"\ncomp_period: "year"\ncomp_type: "base"\ncomp_source: "jd_stated"\n',
 });
 const f = normalizeCompFields(readMachineSummary(emitted));
 check(f && f.comp_min === 150000 && f.comp_max === 200000 && f.comp_currency === 'USD'
   && f.comp_period === 'year' && f.comp_type === 'base' && f.comp_source === 'jd_stated'
-  && f.comp_confidence === 'high', 'emitted comp_* block parses to all seven fields');
+  && !('comp_confidence' in f), 'emitted comp_* block parses to all six fields');
 
 const bad = normalizeCompFields({ comp_source: 'JD_STATED', comp_min: '200,000', comp_max: 150000, comp_period: 'weekly', comp_currency: 'usd', comp_type: 'bonus' });
 check(bad && bad.comp_source === 'jd_stated' && bad.comp_min === 150000 && bad.comp_max === 200000
@@ -70,7 +70,7 @@ check(none && none.comp_source === 'none' && COMP_FIELDS.filter((k) => k !== 'co
   'comp_source none forces every other field to null');
 
 const plain = report({ adv: '"$150K-$200K"' });
-const written = writeCompFields(plain, { comp_min: 150000, comp_max: 200000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated', comp_confidence: 'high' });
+const written = writeCompFields(plain, { comp_min: 150000, comp_max: 200000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated' });
 const reread = normalizeCompFields(readMachineSummary(written));
 check(reread && reread.comp_min === 150000 && /advertised_comp: "\$150K-\$200K"\ncomp_min: 150000\n/.test(written),
   'writeCompFields inserts the block after advertised_comp and round-trips');
@@ -82,7 +82,7 @@ check(writeCompFields('# no summary here\n', reread) === null, 'writeCompFields 
 
 const cases = [
   { name: 'range with cents', md: report({ adv: '"$122,290.00 - $209,640.00"' }),
-    want: { comp_min: 122290, comp_max: 209640, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated', comp_confidence: 'high' } },
+    want: { comp_min: 122290, comp_max: 209640, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated' } },
   { name: 'hourly', md: report({ adv: '"$59 - $89 per hour"' }),
     want: { comp_min: 59, comp_max: 89, comp_period: 'hour', comp_source: 'jd_stated' } },
   { name: '"$150K-$200K"', md: report({ adv: '"$150K-$200K"' }),
@@ -92,9 +92,9 @@ const cases = [
   { name: '"$180-240K" (K on upper bound only)', md: report({ adv: '"$180-240K"' }),
     want: { comp_min: 180000, comp_max: 240000 } },
   { name: 'multi-band per state', md: report({ adv: '"$164,000 - $224,000 (all other U.S. states); $185,000 - $245,000 (CA, WA, NY, NJ, CT)"' }),
-    want: { comp_min: 164000, comp_max: 245000, comp_confidence: 'high' } },
+    want: { comp_min: 164000, comp_max: 245000 } },
   { name: 'monthly annualised', md: report({ adv: '"$2,000/month USD to start"' }),
-    want: { comp_min: 24000, comp_max: 24000, comp_period: 'year', comp_confidence: 'high' } },
+    want: { comp_min: 24000, comp_max: 24000, comp_period: 'year' } },
   { name: 'base + incentive stays base', md: report({ adv: '"$33,770.00 to $170,000.00 base + ~50% sales incentive"' }),
     want: { comp_min: 33770, comp_max: 170000, comp_type: 'base' } },
   { name: 'OTE', md: report({ adv: '"$120K-$160K OTE"' }),
@@ -119,9 +119,9 @@ const cases = [
     status: 'ambiguous' },
   // Real advertised_comp strings from scored reports (2026-10 corpus).
   { name: 'real: hourly words on both bounds', md: report({ adv: '"$17.25 hourly – $28 hourly"' }),
-    want: { comp_min: 17.25, comp_max: 28, comp_period: 'hour', comp_confidence: 'high' } },
-  { name: 'real: bare dollar range with no period is hourly', md: report({ adv: '"$30.00-$35.00"' }),
-    want: { comp_min: 30, comp_max: 35, comp_period: 'hour', comp_confidence: 'high' } },
+    want: { comp_min: 17.25, comp_max: 28, comp_period: 'hour' } },
+  { name: 'real: bare dollar range with no period keeps period null', md: report({ adv: '"$30.00-$35.00"' }),
+    want: { comp_min: 30, comp_max: 35, comp_period: null } },
   { name: 'real: ISO code before each bound', md: report({ adv: '"USD 101,120.00 - USD 139,040.00"' }),
     want: { comp_min: 101120, comp_max: 139040, comp_currency: 'USD', comp_period: 'year' } },
   { name: 'real: ISO code after each bound', md: report({ adv: '"136,000.00 USD - 170,000.00 USD"' }),
@@ -139,7 +139,7 @@ const cases = [
   { name: '401(k) is not $401K', md: report({ adv: '"$120,000, 401(k) match"' }),
     want: { comp_min: 120000, comp_max: 120000 } },
   { name: '"up to" is a ceiling only', md: report({ adv: '"Up to $150K"' }),
-    want: { comp_min: null, comp_max: 150000, comp_confidence: 'high' } },
+    want: { comp_min: null, comp_max: 150000 } },
   { name: '"$150K+" is a floor only', md: report({ adv: '"$150K+"' }),
     want: { comp_min: 150000, comp_max: null } },
   { name: 'weekly annualised', md: report({ adv: '"$1,200 per week"' }),
@@ -171,19 +171,19 @@ const ilPosting = report({
 });
 const il = compFromReport(ilPosting);
 check(il.status === 'parsed' && il.fields.comp_min === 98000 && il.fields.comp_max === 163000
-  && il.fields.comp_source === 'jd_stated' && il.fields.comp_confidence === 'high' && il.evidence[0] === '$98,000.00 - $163,000.00',
+  && il.fields.comp_source === 'jd_stated' && il.evidence[0] === '$98,000.00 - $163,000.00',
   `IL posting "$X - $Y" -> posted range, high, cited text kept (${JSON.stringify(il)})`);
 const caPosting = report({ adv: '"$145,000-$205,000 base salary (CA, WA, NY, NJ, CT) plus annual bonus target of 15% and equity"' });
 const ca = compFromReport(caPosting);
 const caNorm = normalizeSalary(ca.fields, { text: '$145,000-$205,000 base salary (CA, WA, NY, NJ, CT) plus annual bonus target of 15% and equity' });
 check(ca.status === 'parsed' && ca.fields.comp_min === 145000 && ca.fields.comp_max === 205000 && ca.fields.comp_type === 'base'
-  && ca.fields.comp_confidence === 'high' && caNorm.min === 145000 && caNorm.max === 205000 && caNorm.basis === 'base' && caNorm.confidence === 1,
+  && caNorm.min === 145000 && caNorm.max === 205000 && caNorm.basis === 'base',
   'CA posting with range plus bonus text -> base range as posted; the bonus is not folded in or used to discount it');
 const hrPosting = report({ adv: '"$18.75 - $35.75 per hour"' });
 const hr = compFromReport(hrPosting);
 const hrNorm = normalizeSalary(hr.fields, { text: '$18.75 - $35.75 per hour' });
-check(hr.fields.comp_period === 'hour' && hr.fields.comp_confidence === 'high' && hrNorm.min === 39000 && hrNorm.max === 74360
-  && hrNorm.flags.includes('hourly') && hrNorm.flags.includes('wide_range') && hrNorm.confidence === 1,
+check(hr.fields.comp_period === 'hour' && hrNorm.min === 39000 && hrNorm.max === 74360
+  && hrNorm.flags.includes('hourly') && hrNorm.flags.includes('wide_range'),
   `hourly posting -> annualised at 2080 h, wide range shown and flagged, not discounted (${JSON.stringify(hrNorm)})`);
 
 // A posted range beats a recorded estimate or none (aj 2154-onepay: advertised
@@ -211,19 +211,19 @@ check(eo.status === 'structured' && eo.relabel && eo.clearedEstimate && eo.field
 const {
   profileTarget, compFromAts, atsOutranks, baseShare, HOURS_PER_YEAR,
 } = await import(new URL('../lib/comp-fields.mjs', import.meta.url).href);
-const F = (over = {}) => ({ comp_min: 150000, comp_max: 200000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated', comp_confidence: 'high', ...over });
+const F = (over = {}) => ({ comp_min: 150000, comp_max: 200000, comp_currency: 'USD', comp_period: 'year', comp_type: 'base', comp_source: 'jd_stated', ...over });
 
 const n1 = normalizeSalary(F());
 check(n1.min === 150000 && n1.max === 200000 && n1.mid === 175000 && n1.currency === 'USD' && n1.basis === 'base'
-  && n1.posted && n1.confidence === 1 && n1.label === 'posted (pay-transparency)' && !n1.converted,
-  `a posted range normalises unchanged, labelled posted, confidence 1 (${JSON.stringify(n1)})`);
-const nLow = normalizeSalary(F({ comp_confidence: 'low', comp_source: 'jd_transparency_law' }));
-check(nLow.confidence === 1 && nLow.posted, 'a posted range is never discounted, whatever comp_confidence the scorer wrote');
+  && n1.posted && n1.label === 'posted' && !n1.converted && !('confidence' in n1),
+  `a posted range normalises unchanged, labelled posted (${JSON.stringify(n1)})`);
+const nLaw = normalizeSalary(F({ comp_source: 'jd_transparency_law' }));
+check(nLaw.posted && nLaw.min === 150000 && nLaw.label === 'posted', 'a legacy jd_transparency_law range is the same posted range');
 const n2 = normalizeSalary(F({ comp_min: 59, comp_max: 89, comp_period: 'hour' }));
 check(HOURS_PER_YEAR === 2080 && n2.min === 59 * 2080 && n2.max === 89 * 2080 && n2.flags.includes('hourly'),
   'hourly is annualised at 2080 h');
 const n3 = normalizeSalary(F({ comp_currency: 'CAD', comp_min: 100000, comp_max: 120000 }), { currency: 'USD', fxRates: { CAD: 0.7 } });
-check(n3.min === 70000 && n3.max === 84000 && n3.converted && n3.sourceCurrency === 'CAD' && n3.flags.includes('converted') && n3.confidence === 1,
+check(n3.min === 70000 && n3.max === 84000 && n3.converted && n3.sourceCurrency === 'CAD' && n3.flags.includes('converted') && n3.fxRate === 0.7,
   'foreign currency converts with the profile fx_rates override, flagged, not discounted');
 const n3b = normalizeSalary(F({ comp_currency: 'EUR' }), { currency: 'USD' });
 check(n3b && n3b.converted && n3b.min > 150000, 'foreign currency falls back to the built-in FX table');
@@ -231,21 +231,21 @@ check(normalizeSalary(F({ comp_currency: 'XYZ' })) === null, 'an unknown currenc
 const n4 = normalizeSalary(F({ comp_type: 'ote', comp_min: 200000, comp_max: 200000 }), { text: 'OTE $200K (60% Base + 40% Commission)' });
 check(n4.min === 120000 && n4.basis === 'base' && n4.flags.includes('base_from_ote_split'), 'an OTE with a stated split is reduced to base');
 const n5 = normalizeSalary(F({ comp_type: 'ote' }));
-check(n5.basis === 'ote' && n5.flags.includes('ote') && n5.min === 150000 && n5.confidence === 1, 'an OTE without a split is shown as OTE, not discounted');
-const n6 = normalizeSalary(F({ comp_min: null, comp_max: 150000, comp_confidence: 'medium' }));
-check(n6.min === 150000 && n6.max === 150000 && n6.flags.includes('up_to') && n6.confidence === 1, '"up to" fills the floor from the ceiling, flagged');
+check(n5.basis === 'ote' && n5.flags.includes('ote') && n5.min === 150000, 'an OTE without a split is shown as OTE, not discounted');
+const n6 = normalizeSalary(F({ comp_min: null, comp_max: 150000 }));
+check(n6.min === 150000 && n6.max === 150000 && n6.flags.includes('up_to'), '"up to" fills the floor from the ceiling, flagged');
 const nWide = normalizeSalary(F({ comp_min: 100000, comp_max: 220000 }));
-check(nWide.min === 100000 && nWide.max === 220000 && nWide.flags.includes('wide_range') && nWide.confidence === 1,
+check(nWide.min === 100000 && nWide.max === 220000 && nWide.flags.includes('wide_range'),
   'a very wide posted range is shown in full and flagged, not discarded or discounted');
 const nTotal = normalizeSalary(F({ comp_type: 'total' }));
-check(nTotal.basis === 'total' && nTotal.flags.includes('total_comp') && nTotal.confidence === 1, 'total comp is labelled total, not discounted');
-check(normalizeSalary(F({ comp_source: 'estimate', comp_confidence: 'high' })) === null, 'a market estimate is no pay value (null)');
+check(nTotal.basis === 'total' && nTotal.flags.includes('total_comp'), 'total comp is labelled total, not discounted');
+check(normalizeSalary(F({ comp_source: 'estimate' })) === null, 'a market estimate is no pay value (null)');
 check(normalizeSalary(F({ comp_source: 'none' })) === null && normalizeSalary(null) === null, 'no comp_source or none normalises to null');
 check(baseShare('This role is a 50/50 split. Base + Commission') === 0.5 && baseShare('70% Base / 30% Commission') === 0.7 && baseShare('$150K') === null,
   'baseShare reads "NN% base" and "NN/NN split"');
 
 const ats = compFromAts('180000-220000 USD');
-check(ats && ats.comp_min === 180000 && ats.comp_max === 220000 && ats.comp_currency === 'USD' && ats.comp_source === 'jd_stated' && ats.comp_confidence === 'high',
+check(ats && ats.comp_min === 180000 && ats.comp_max === 220000 && ats.comp_currency === 'USD' && ats.comp_source === 'jd_stated',
   'compFromAts reads the scan.mjs compensation cell as a JD figure');
 check(compFromAts('') === null && compFromAts('competitive') === null, 'compFromAts ignores a cell with no figure');
 check(atsOutranks(null) && atsOutranks({ comp_source: 'none' }) && atsOutranks({ comp_source: 'estimate' }) && !atsOutranks({ comp_source: 'jd_stated' }),
@@ -357,11 +357,11 @@ try {
   const hourlyReport = join(reportsDir, '005-hourly-2026-09-01.md');
   writeFileSync(hourlyReport, report({
     adv: '"$59 - $89 per hour"',
-    comp: 'comp_min: 59\ncomp_max: 89\ncomp_currency: "USD"\ncomp_period: "hour"\ncomp_type: "base"\ncomp_source: "jd_stated"\ncomp_confidence: "high"\n',
+    comp: 'comp_min: 59\ncomp_max: 89\ncomp_currency: "USD"\ncomp_period: "hour"\ncomp_type: "base"\ncomp_source: "jd_stated"\n',
   }).replace('**Score:** 3.5/5', '**Score:** 3.5/5\n**URL:** https://jobs.example.test/acme/1'));
   const pay = payForReport(`[005](${hourlyReport})`, { profile: profileTarget({ currency: 'USD' }), locations: loadScanLocations(work) });
   const sal = Object.fromEntries(SALARY_COLUMNS.map((k, i) => [k, pay[COMP_FIELDS.length + i]]));
-  check(sal.salary_min === 59 * 2080 && sal.salary_max === 89 * 2080 && sal.salary_currency === 'USD' && sal.salary_confidence === 1 && sal.comp_cited === '$59 - $89 per hour' && sal.salary_flags.includes('hourly') && sal.location === 'Chicago, IL',
+  check(sal.salary_min === 59 * 2080 && sal.salary_max === 89 * 2080 && sal.salary_currency === 'USD' && !('salary_confidence' in sal) && sal.comp_cited === '$59 - $89 per hour' && sal.salary_flags.includes('hourly') && sal.location === 'Chicago, IL',
     `payForReport adds the annual salary and the scan-history location (${JSON.stringify(sal)})`);
 
   // ATS salary on one report (the batch-runner.sh post-report step).

@@ -109,7 +109,6 @@ export const SUMMARY_SCHEMA = {
   comp_period: ['year', 'hour', null],
   comp_type: ['base', 'total', 'ote', null],
   comp_source: ['jd_stated', 'jd_transparency_law', 'estimate', 'none'],
-  comp_confidence: ['high', 'medium', 'low', null],
   reports_to: 'string|null',
   posting_location: 'string|null',
   requirement_importance: 'list',

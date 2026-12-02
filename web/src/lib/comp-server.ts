@@ -14,21 +14,21 @@ export type CompFields = {
   comp_period: string | null;
   comp_type: string | null;
   comp_source: string | null;
-  comp_confidence: string | null;
   /** Core-normalised salary (tracker.mjs payForReport); absent on an older index. */
   salary_min?: number | null;
   salary_max?: number | null;
   salary_mid?: number | null;
   salary_currency?: string | null;
   salary_basis?: string | null;
-  salary_confidence?: number | null;
   location?: string | null;
   /** The posting's own pay text (advertised_comp) and descriptive flags (wide_range, ote, ...). */
   comp_cited?: string | null;
   salary_flags?: string | null;
   /** First-class pay record (lib/pay-record.mjs); absent on an older index. */
   pay_source?: string | null;
-  pay_confidence?: string | null;
+  pay_raw?: string | null;
+  pay_fx_rate?: number | null;
+  pay_fx_date?: string | null;
   period_original?: string | null;
   pay_type?: string | null;
   /** Location of the band shown when the posting lists one band per location, and every band as JSON. */
@@ -83,18 +83,18 @@ export async function readCompByN(): Promise<Map<string, CompFields>> {
       comp_period: r.comp_period,
       comp_type: r.comp_type,
       comp_source: r.comp_source,
-      comp_confidence: r.comp_confidence,
       salary_min: r.salary_min ?? null,
       salary_max: r.salary_max ?? null,
       salary_mid: r.salary_mid ?? null,
       salary_currency: r.salary_currency ?? null,
       salary_basis: r.salary_basis ?? null,
-      salary_confidence: r.salary_confidence ?? null,
       location: r.location ?? null,
       comp_cited: r.comp_cited ?? null,
       salary_flags: r.salary_flags ?? null,
       pay_source: r.pay_source ?? null,
-      pay_confidence: r.pay_confidence ?? null,
+      pay_raw: r.pay_raw ?? null,
+      pay_fx_rate: r.pay_fx_rate ?? null,
+      pay_fx_date: r.pay_fx_date ?? null,
       period_original: r.period_original ?? null,
       pay_type: r.pay_type ?? null,
       pay_location: r.pay_location ?? null,

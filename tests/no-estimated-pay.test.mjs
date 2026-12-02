@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import {
   compFromReport, normalizeCompFields, normalizeSalary, SOURCE_LABELS,
 } from '../lib/comp-fields.mjs';
-import { payRecord, PAY_SOURCES, PAY_CONFIDENCES } from '../lib/pay-record.mjs';
+import { payRecord, PAY_SOURCES } from '../lib/pay-record.mjs';
 import { compDeltaFor } from '../rescore.mjs';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // A checkout without web/ skips the web checks.
@@ -64,7 +64,7 @@ test('a stored estimate with nothing posted is cleared on reprocess', () => {
 });
 
 test('posted pay is kept: hourly x 2080 and OTE base split still apply', () => {
-  const posted = { ...ESTIMATE, comp_source: 'jd_stated', comp_confidence: 'high' };
+  const posted = { ...ESTIMATE, comp_source: 'jd_stated' };
   assert.equal(normalizeSalary(posted).min, 150000);
   assert.equal(normalizeSalary({ ...posted, comp_min: 50, comp_max: 60, comp_period: 'hour' }).min, 50 * 2080);
   assert.equal(normalizeSalary({ ...posted, comp_type: 'ote' }, { text: '60% base / 40% commission' }).min, 90000);
@@ -94,7 +94,7 @@ test('no label or source value presents an estimate as pay', () => {
     for (const label of Object.values(webComp.SOURCE_LABELS)) assert.doesNotMatch(label, /estimat/i);
     assert.equal(webComp.SOURCE_BADGES.estimate, undefined);
   }
-  for (const v of [...PAY_SOURCES, ...PAY_CONFIDENCES]) assert.doesNotMatch(v, /estimat/i);
+  for (const v of PAY_SOURCES) assert.doesNotMatch(v, /estimat/i);
 });
 
 test('UI text and the scoring prompt never offer estimated pay', () => {

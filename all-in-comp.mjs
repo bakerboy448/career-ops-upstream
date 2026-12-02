@@ -17,9 +17,9 @@
  * AJ's current package is parsed live — config/profile.yml
  * compensation.current if structured fields exist there, else
  * modes/_profile.md's "## Your Comp Targets" text, else the hardcoded
- * fallback documented below. health/commute-monthly are never tracked in
- * either source, so they're always filled from DEFAULTS and flagged as
- * assumptions.
+ * fallback documented below. A component nobody gave (bonus, match, health,
+ * PTO, commute, equity) is left out of the sum and listed in `notGiven`; it is
+ * never filled with an assumed value.
  *
  * Run: node all-in-comp.mjs --base 190000 --bonus 15 --match 4 --health 12000 --pto 15 --summary
  *      node all-in-comp.mjs --base 190000 --bonus 15 --match 4 --health 12000 --pto 15 --json
@@ -35,27 +35,24 @@ import { parseAmount } from './providers/_salary-text.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { readPackageConstants } from './lib/scoring-profile.mjs';
 
-// Package constants (current-package fallback, estimate defaults, match
-// baseline) default in lib/scoring-profile.mjs and are overridden by
-// config/profile.yml `compensation.current_fallback`, `.estimate_defaults` and
-// `.match_baseline_pct`. The fallback is used only when neither profile.yml nor
-// modes/_profile.md parses; estimate defaults fill any component the caller
-// didn't supply and are always surfaced as assumptions, never silently zeroed.
+// Package constants (current-package fallback, match baseline) default in
+// lib/scoring-profile.mjs and are overridden by config/profile.yml
+// `compensation.current_fallback` and `.match_baseline_pct`. The fallback is
+// used only when neither profile.yml nor modes/_profile.md parses.
 const PKG = readPackageConstants(getCareerOpsRoot());
 const HARDCODED_CURRENT = PKG.currentFallback;
-const DEFAULTS = PKG.estimate;
 const MATCH_BASELINE_PCT = PKG.matchBaselinePct;
 
 const USAGE = `Usage: node all-in-comp.mjs [options]
 
   --base <dollars>            Base salary. If omitted, --range midpoint is used.
-  --bonus <percent>           Target bonus % of base. Default: ${DEFAULTS.bonusPct}
-  --match <percent>           401k match % of base. Default: ${DEFAULTS.matchPct}
-  --health <dollars>          Annual employer health contribution. Default: ${DEFAULTS.health}
-  --pto <days>                PTO days/year. Default: ${DEFAULTS.ptoDays}
+  --bonus <percent>           Target bonus % of base. Left out when not given.
+  --match <percent>           401k match % of base. Left out when not given.
+  --health <dollars>          Annual employer health contribution. Left out when not given.
+  --pto <days>                PTO days/year. Left out when not given.
   --commute-days <n>          Office days/week (context only, not in $ math).
-  --commute-monthly <dollars> Monthly commute cost. Default: ${DEFAULTS.commuteMonthly}
-  --equity <dollars>          Annualized equity value. Default: ${DEFAULTS.equity}
+  --commute-monthly <dollars> Monthly commute cost. Left out when not given.
+  --equity <dollars>          Annualized equity value. Left out when not given.
   --range "$low - $high"      Advertised range; midpoint used as base if --base absent.
   --json                      Structured JSON output (default).
   --summary                   Human-readable breakdown.
@@ -143,12 +140,9 @@ export function loadCurrentPackage(root = getCareerOpsRoot()) {
 
   return {
     base, bonusPct, matchPct, ptoDays, commuteDays: commuteDays ?? HARDCODED_CURRENT.commuteDays,
-    health: DEFAULTS.health, commuteMonthly: DEFAULTS.commuteMonthly, equity: DEFAULTS.equity,
+    health: 0, commuteMonthly: 0, equity: 0,
     source,
-    assumptions: [
-      `health: not tracked in profile data — assumed $${DEFAULTS.health.toLocaleString('en-US')} (midpoint of ~$8-16K typical)`,
-      `commute cost: not tracked in profile data — assumed $0/mo`,
-    ],
+    notGiven: ['health: not in profile data, left out', 'commute cost: not in profile data, left out'],
   };
 }
 
@@ -167,7 +161,7 @@ export function computeAllIn({ base, bonusPct, matchPct, health, ptoDays, commut
 }
 
 function matchGap(matchPct, base) {
-  if (matchPct >= MATCH_BASELINE_PCT) return null;
+  if (matchPct == null || matchPct >= MATCH_BASELINE_PCT) return null;
   const annualGap = ((MATCH_BASELINE_PCT - matchPct) / 100) * base;
   return { baselinePct: MATCH_BASELINE_PCT, roleMatchPct: matchPct, annualGap };
 }
@@ -180,7 +174,7 @@ function verdictFor(deltaPct) {
 
 // --- CLI ---
 function parseRoleArgs(args) {
-  const assumptions = [];
+  const notGiven = [];
   const rangeRaw = flagValue(args, '--range');
   let range = null;
   if (rangeRaw !== undefined) {
@@ -193,32 +187,33 @@ function parseRoleArgs(args) {
   if (!baseFlag.provided) {
     if (range) {
       base = range.mid;
-      assumptions.push(`base: not specified — using --range midpoint $${Math.round(base).toLocaleString('en-US')}`);
+      notGiven.push(`base: not given, the --range midpoint $${Math.round(base).toLocaleString('en-US')} is used`);
     } else {
       fail('--base or --range is required');
     }
   }
 
   const bonus = parseNumberFlag(args, '--bonus');
-  if (!bonus.provided) assumptions.push(`bonus: not specified — assumed ${DEFAULTS.bonusPct}% target`);
+  if (!bonus.provided) notGiven.push('bonus: not given, left out');
   const match = parseNumberFlag(args, '--match');
-  if (!match.provided) assumptions.push(`401k match: not specified — assumed ${DEFAULTS.matchPct}%`);
+  if (!match.provided) notGiven.push('401k match: not given, left out');
   const health = parseDollarFlag(args, '--health');
-  if (!health.provided) assumptions.push(`health: not specified — assumed $${DEFAULTS.health.toLocaleString('en-US')}`);
+  if (!health.provided) notGiven.push('health: not given, left out');
   const pto = parseNumberFlag(args, '--pto');
-  if (!pto.provided) assumptions.push(`PTO: not specified — assumed ${DEFAULTS.ptoDays} days`);
+  if (!pto.provided) notGiven.push('PTO: not given, left out');
   const commuteMonthly = parseDollarFlag(args, '--commute-monthly');
-  if (!commuteMonthly.provided) assumptions.push(`commute cost: not specified — assumed $0/mo`);
+  if (!commuteMonthly.provided) notGiven.push('commute cost: not given, left out');
   const equity = parseDollarFlag(args, '--equity');
-  if (!equity.provided) assumptions.push(`equity: not specified — assumed $0 (no equity)`);
+  if (!equity.provided) notGiven.push('equity: not given, left out');
   const commuteDays = parseNumberFlag(args, '--commute-days');
 
   return {
-    base, bonusPct: bonus.value ?? DEFAULTS.bonusPct, matchPct: match.value ?? DEFAULTS.matchPct,
-    health: health.value ?? DEFAULTS.health, ptoDays: pto.value ?? DEFAULTS.ptoDays,
-    commuteMonthly: commuteMonthly.value ?? DEFAULTS.commuteMonthly, equity: equity.value ?? DEFAULTS.equity,
+    base, bonusPct: bonus.value ?? 0, matchPct: match.value ?? 0,
+    health: health.value ?? 0, ptoDays: pto.value ?? 0,
+    commuteMonthly: commuteMonthly.value ?? 0, equity: equity.value ?? 0,
     commuteDays: commuteDays.value ?? null,
-    range, assumptions,
+    matchGiven: match.provided,
+    range, notGiven,
   };
 }
 
@@ -233,7 +228,7 @@ function buildResult(args) {
 
   const deltaDollars = roleComp.allIn - currentComp.allIn;
   const deltaPct = (deltaDollars / currentComp.allIn) * 100;
-  const gap = matchGap(role.matchPct, role.base);
+  const gap = matchGap(role.matchGiven ? role.matchPct : null, role.base);
 
   return {
     components: { ...roleComp, commuteDays: role.commuteDays },
@@ -242,12 +237,12 @@ function buildResult(args) {
       components: { ...currentComp, commuteDays: current.commuteDays },
       allIn: currentComp.allIn,
       source: current.source,
-      assumptions: current.assumptions,
+      notGiven: current.notGiven,
     },
     delta: { dollars: deltaDollars, percent: deltaPct },
     verdict: verdictFor(deltaPct),
     match401kGap: gap,
-    assumptions: role.assumptions,
+    notGiven: role.notGiven,
     range: role.range,
   };
 }
@@ -269,17 +264,17 @@ function printSummary(result) {
   console.log(`      commute              -${fmtUSD(c.commuteAnnual)}${c.commuteDays !== null ? ` (${c.commuteDays}d/week)` : ''}`);
   console.log(`      ALL-IN               ${fmtUSD(c.allIn)}`);
 
-  if (result.assumptions.length) {
-    console.log('\n  Assumptions (not passed on CLI):');
-    for (const a of result.assumptions) console.log(`      - ${a}`);
+  if (result.notGiven.length) {
+    console.log('\n  Not given (left out of the sum):');
+    for (const a of result.notGiven) console.log(`      - ${a}`);
   }
 
   const cur = result.current.components;
   console.log(`\n  AJ's current package (source: ${result.current.source}):`);
   console.log(`      base ${fmtUSD(cur.base)}, bonus ${cur.bonusPct}%, match ${cur.matchPct}%, PTO ${cur.ptoDays}d`);
   console.log(`      ALL-IN               ${fmtUSD(cur.allIn)}`);
-  if (result.current.assumptions.length) {
-    for (const a of result.current.assumptions) console.log(`      - ${a}`);
+  if (result.current.notGiven.length) {
+    for (const a of result.current.notGiven) console.log(`      - ${a}`);
   }
 
   console.log('\n  Comparison:');

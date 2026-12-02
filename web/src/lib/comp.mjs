@@ -23,7 +23,7 @@ export const FIT_THRESHOLD = 3.5;
 export const POSTED_SOURCES = ["jd_stated", "jd_transparency_law"];
 export const isPosted = (source) => POSTED_SOURCES.includes(source);
 
-const POSTED_BADGE = { label: "posted", tone: "good", title: "Posted range (pay-transparency): the employer's own figure" };
+const POSTED_BADGE = { label: "posted", tone: "good", title: "The employer's own posted figure" };
 
 /** Short badge label + Badge tone per comp_source. */
 export const SOURCE_BADGES = {
@@ -33,8 +33,8 @@ export const SOURCE_BADGES = {
 
 /** Full label per comp_source. */
 export const SOURCE_LABELS = {
-  jd_stated: "posted (pay-transparency)",
-  jd_transparency_law: "posted (pay-transparency)",
+  jd_stated: "posted",
+  jd_transparency_law: "posted",
   estimate: "not posted",
   none: "not posted",
 };
@@ -77,10 +77,15 @@ export function annualize(value, period) {
  * page compares the same numbers the scorer used. Otherwise the raw comp_*
  * figures are annualised here (older index, or a row with no profile).
  *
- * @returns {{min:number,max:number,mid:number,currency:string|null,hourly:boolean,source:string,basis:string|null,confidence:number|null,converted:boolean,normalized:boolean,posted:boolean,flags:string[],cited:string|null,paySource?:string|null,payConfidence?:string|null,periodOriginal?:string|null,location?:string|null,bands?:{label:string|null,min:number|null,max:number|null,period:string,currency:string|null}[]}|null}
+ * This is the comparison value (annual, profile currency). The figure to show
+ * is postedPay(). Null when the posting states no period or no currency: the
+ * figure is still posted, but it is not compared.
+ *
+ * @returns {{min:number,max:number,mid:number,currency:string|null,hourly:boolean,source:string,basis:string|null,converted:boolean,fxRate:number|null,fxDate:string|null,normalized:boolean,posted:boolean,flags:string[],cited:string|null,paySource?:string|null,periodOriginal?:string|null,location?:string|null,bands?:{label:string|null,min:number|null,max:number|null,period:string,currency:string|null}[]}|null}
  */
 export function payRange(row) {
   if (!row || !isPosted(row.comp_source)) return null;
+  if ((row.comp_period !== "year" && row.comp_period !== "hour") || !row.comp_currency) return null;
   const sMin = posNum(row.salary_min);
   const sMax = posNum(row.salary_max);
   if (sMin != null || sMax != null) {
@@ -96,14 +101,14 @@ export function payRange(row) {
       hourly: row.comp_period === "hour",
       source: row.comp_source,
       basis: row.salary_basis || row.comp_type || null,
-      confidence: typeof row.salary_confidence === "number" ? row.salary_confidence : null,
       converted: Boolean(row.comp_currency && cur && row.comp_currency !== cur),
+      fxRate: posNum(row.pay_fx_rate),
+      fxDate: row.pay_fx_date || null,
       normalized: true,
       posted: isPosted(row.comp_source),
       flags: row.salary_flags ? String(row.salary_flags).split(",").filter(Boolean) : [],
       cited: row.comp_cited || null,
       paySource: row.pay_source || null,
-      payConfidence: row.pay_confidence || null,
       periodOriginal: row.period_original || null,
       location: row.pay_location || null,
       bands: payBands(row.pay_bands),
@@ -123,18 +128,65 @@ export function payRange(row) {
     hourly: row.comp_period === "hour",
     source: row.comp_source,
     basis: row.comp_type || null,
-    confidence: isPosted(row.comp_source) ? 1 : null,
     converted: false,
+    fxRate: null,
+    fxDate: null,
     normalized: false,
     posted: isPosted(row.comp_source),
     flags: max / min >= 1.5 ? ["wide_range"] : [],
     cited: null,
     paySource: row.pay_source || null,
-    payConfidence: row.pay_confidence || null,
     periodOriginal: row.period_original || null,
     location: row.pay_location || null,
     bands: payBands(row.pay_bands),
   };
+}
+
+/**
+ * The pay the posting states, as posted: its own figures, currency and
+ * period (null when it states none), the posted text, and where it came
+ * from. Null when nothing is posted.
+ *
+ * @returns {{min:number|null,max:number|null,currency:string|null,period:string|null,type:string|null,text:string|null,source:string|null}|null}
+ */
+export function postedPay(row) {
+  if (!row || !isPosted(row.comp_source)) return null;
+  const min = posNum(row.comp_min);
+  const max = posNum(row.comp_max);
+  if (min == null && max == null) return null;
+  return {
+    min,
+    max,
+    currency: row.comp_currency || null,
+    period: row.comp_period === "year" || row.comp_period === "hour" ? row.comp_period : null,
+    type: row.comp_type || null,
+    text: row.comp_cited || row.pay_raw || null,
+    source: row.pay_source || null,
+  };
+}
+
+function exact(n) {
+  if (n >= 1000) return null;
+  return String(Math.round(n * 100) / 100);
+}
+
+/** "$59-$89/h", "C$100K-C$140K/yr", "$30-$35 (period not stated)", "150K-200K (currency not stated)". */
+export function formatPosted(p) {
+  if (!p) return "";
+  const one = (n) => {
+    if (n == null) return null;
+    const small = exact(n);
+    if (small == null) return p.currency ? formatMoney(n, p.currency) : `${Math.round(n / 1000)}K`;
+    const prefix = CURRENCY_PREFIX[p.currency] ?? "";
+    return prefix ? `${prefix}${small}` : p.currency ? `${small} ${p.currency}` : small;
+  };
+  const lo = one(p.min);
+  const hi = one(p.max);
+  let body = lo && hi ? (lo === hi ? lo : `${lo}-${hi}`) : lo ? `from ${lo}` : `up to ${hi}`;
+  if (p.period === "hour") body += "/h";
+  else if (p.period === "year") body += "/yr";
+  const missing = [p.period ? null : "period", p.currency ? null : "currency"].filter(Boolean);
+  return missing.length ? `${body} (${missing.join(" and ")} not stated)` : body;
 }
 
 /** Every posted location band from the index's pay_bands JSON; [] when absent or malformed. */
@@ -371,9 +423,6 @@ export function compAnalytics(rows, profile, opts = {}) {
 /** Group-by keys the Salary view offers. */
 export const SALARY_GROUPS = ["role", "company", "location"];
 
-/** Confidence floors offered by the Salary view and the Pipeline "Conf" filter. */
-export const CONFIDENCE_STEPS = [0.5, 0.7, 0.85];
-
 // Level words carry no role family: "Senior Manager, AML Analytics" and
 // "AML Analytics Manager" both land in "aml analytics manager".
 const LEVEL_RE = /\b(?:senior|sr|junior|jr|lead|principal|staff|associate|assistant|avp|svp|evp|vp|vice president|executive|head of|chief|director|i{1,3}|iv|[1-5])\b\.?/gi;
@@ -416,7 +465,7 @@ function groupKey(row, groupBy) {
  *
  * @param {object[]} rows  tracker rows (tracker.mjs query --json)
  * @param {ReturnType<typeof profileComp>} profile
- * @param {{groupBy?:string, source?:string|string[]|null, minConfidence?:number, status?:string|null, q?:string, location?:string}} [f]
+ * @param {{groupBy?:string, source?:string|string[]|null, status?:string|null, q?:string, location?:string}} [f]
  */
 export function salaryView(rows, profile, f = {}) {
   const currency = profile?.currency || "USD";
@@ -425,19 +474,21 @@ export function salaryView(rows, profile, f = {}) {
   const groupBy = SALARY_GROUPS.includes(f.groupBy) ? f.groupBy : "role";
   const needle = (f.q || "").trim().toLowerCase();
   const locNeedle = (f.location || "").trim().toLowerCase();
-  const minConf = Number.isFinite(f.minConfidence) ? f.minConfidence : 0;
 
-  const counts = { total: rows.length, withPay: 0, noPay: 0, otherCurrency: 0, filteredOut: 0 };
+  const counts = { total: rows.length, withPay: 0, noPay: 0, notCompared: 0, otherCurrency: 0, filteredOut: 0 };
   const out = [];
   for (const r of rows) {
     const range = payRange(r);
-    if (!range) { counts.noPay++; continue; }
+    if (!range) {
+      if (postedPay(r)) counts.notCompared++;
+      else counts.noPay++;
+      continue;
+    }
     if ((range.currency || "USD") !== currency) { counts.otherCurrency++; continue; }
     counts.withPay++;
     const status = String(r.status || "");
     const sources = f.source == null ? null : Array.isArray(f.source) ? f.source : [f.source];
     const keep = (!sources || sources.includes(r.comp_source))
-      && (minConf <= 0 || (range.confidence ?? 0) >= minConf)
       && (!f.status || status.toLowerCase() === String(f.status).toLowerCase())
       && (!needle || `${r.company || ""} ${r.role || ""}`.toLowerCase().includes(needle))
       && (!locNeedle || String(r.location || "").toLowerCase().includes(locNeedle));
@@ -450,6 +501,7 @@ export function salaryView(rows, profile, f = {}) {
       status,
       score: scoreOf(r),
       range,
+      posted: postedPay(r),
       reachesFloor: floor == null ? null : range.max >= floor,
       meetsTarget: targetMin == null ? null : range.mid >= targetMin,
       gapToTarget: targetMin == null ? null : range.mid - targetMin,

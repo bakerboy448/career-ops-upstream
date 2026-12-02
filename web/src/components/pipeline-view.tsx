@@ -25,7 +25,7 @@ import { useListSearch } from "@/lib/use-list-search";
 import { COMPARE_MAX } from "@/lib/pipeline-compare.mjs";
 import { postingHref, postingLabel } from "@/lib/posting-url.mjs";
 import type { CompFields } from "@/lib/comp-server";
-import { CONFIDENCE_STEPS, SOURCE_FILTERS, formatMoney, payRange, sourceFilterKey } from "@/lib/comp.mjs";
+import { SOURCE_FILTERS, formatMoney, payRange, sourceFilterKey } from "@/lib/comp.mjs";
 import { PayRange } from "@/components/pay-range";
 import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
@@ -176,8 +176,6 @@ export function PipelineView({
   const sortDir = resolvedSort.dir;
   const pPay = parseFloat(params.get("pay") ?? "");
   const payFilter: number | null = Number.isFinite(pPay) && pPay > 0 ? pPay : null;
-  const pConf = parseFloat(params.get("conf") ?? "");
-  const confFilter: number | null = Number.isFinite(pConf) && pConf > 0 && pConf <= 1 ? pConf : null;
   const srcFilter = sourceFilterKey(params.get("src")) as SourceKey | null;
   const sort = { key: sortKey, dir: sortDir };
   // Tab counts depend on the row list alone, never on the query or the sort.
@@ -471,9 +469,9 @@ export function PipelineView({
         const range = payRange(pay[r.n]);
         if (range == null || range.max < payFilter) return false;
       }
-      return confFilter == null || (payRange(pay[r.n])?.confidence ?? 0) >= confFilter;
+      return true;
     },
-    [pay, payFilter, srcFilter, confFilter],
+    [pay, payFilter, srcFilter],
   );
 
   const onTab = useMemo(() => {
@@ -509,7 +507,7 @@ export function PipelineView({
   const cursor = trackerCursorIndex(filteredKeys, cursorAnchor);
   const cursorKey = filteredKeys[cursor] ?? "";
 
-  const filtering = query !== "" || minFilter != null || payFilter != null || confFilter != null || srcFilter != null;
+  const filtering = query !== "" || minFilter != null || payFilter != null || srcFilter != null;
   const tabLabel = tab === "ALL" ? null : tab.charAt(0) + tab.slice(1).toLowerCase();
   // The empty state needs the All-tab match count. Memoize it with the same
   // inputs as the table filter so a keystroke, while the deferred query is
@@ -546,7 +544,7 @@ export function PipelineView({
     });
   const filterStatus = isPending || !filtering ? "" : empty ? empty.heading : `${filtered.length} of ${tabRows.length} shown`;
 
-  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${payFilter ?? ""}|${confFilter ?? ""}|${srcFilter ?? ""}|${filtered.length}`;
+  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${payFilter ?? ""}|${srcFilter ?? ""}|${filtered.length}`;
   const [windowState, setWindowState] = useState<{ key: string; span: { start: number; end: number } } | null>(null);
   // Until the next measurement after a filter change, keep the last measured
   // rows (fitted to the new count) so a row on screen keeps its editor state.
@@ -1053,21 +1051,6 @@ export function PipelineView({
               {PAY_STEPS.map((v) => (
                 <option key={v} value={v}>
                   top ≥ ${v / 1000}K/yr{v === payFloor ? " (my floor)" : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="inline-flex items-center gap-1.5 text-faint" title="How sure the pay range is. Higher means the posting stated it.">
-            Pay confidence
-            <select
-              value={confFilter ?? ""}
-              onChange={(e) => setParams({ conf: e.target.value || null })}
-              className="rounded-md border border-border bg-surface/60 px-2 py-1 text-xs text-foreground outline-none focus:border-brand/50"
-            >
-              <option value="">any</option>
-              {CONFIDENCE_STEPS.map((v) => (
-                <option key={v} value={v}>
-                  ≥ {Math.round(v * 100)}%
                 </option>
               ))}
             </select>

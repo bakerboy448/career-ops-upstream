@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_WEIGHTS, resolveWeights, resolvePackageConstants,
-  DEFAULT_CURRENT_PACKAGE, DEFAULT_ESTIMATE, DEFAULT_MATCH_BASELINE_PCT,
+  DEFAULT_CURRENT_PACKAGE, DEFAULT_MATCH_BASELINE_PCT,
 } from '../lib/scoring-profile.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -32,9 +32,8 @@ test('defaults equal the previously hard-coded weights and package constants', (
   assert.deepEqual(JSON.parse(JSON.stringify(resolveWeights(undefined))), SHIPPED);
   assert.deepEqual(JSON.parse(JSON.stringify(DEFAULT_WEIGHTS)), SHIPPED);
   assert.deepEqual({ ...DEFAULT_CURRENT_PACKAGE }, { base: 162000, bonusPct: 24, matchPct: 6, ptoDays: 24, commuteDays: 3 });
-  assert.deepEqual({ ...DEFAULT_ESTIMATE }, { bonusPct: 10, matchPct: 4, health: 12000, ptoDays: 15, commuteMonthly: 0, equity: 0 });
   assert.equal(DEFAULT_MATCH_BASELINE_PCT, 6);
-  assert.deepEqual(resolvePackageConstants(null).estimate, { ...DEFAULT_ESTIMATE });
+  assert.equal('estimate' in resolvePackageConstants(null), false);
 });
 
 test('overrides apply; non-numeric and unknown keys are ignored', () => {
@@ -50,8 +49,7 @@ test('overrides apply; non-numeric and unknown keys are ignored', () => {
   assert.equal(w.icVsMgmt.icTechnical, 0.1);
   assert.equal(w.base_start, 2.5);
   const p = resolvePackageConstants({ estimate_defaults: { health: 5000 }, match_baseline_pct: 3 });
-  assert.equal(p.estimate.health, 5000);
-  assert.equal(p.estimate.bonusPct, 10);
+  assert.equal('estimate' in p, false);
   assert.equal(p.matchBaselinePct, 3);
 });
 
@@ -91,19 +89,19 @@ test('rescore: defaults score as shipped, a profile override changes the score',
   assert.equal(bar[0].decision, 'PURSUE');
 });
 
-test('all-in-comp: default estimate fill unchanged, override changes it', () => {
+test('all-in-comp: a component nobody gave is left out, never filled with a default', () => {
   const profile = 'compensation:\n  current:\n    base: 100000\n    bonus_pct: 10\n    match_pct: 6\n    pto_days: 20\n';
   const base = runWith(profile, 'all-in-comp.mjs', ['--base', '100000', '--json']);
-  assert.equal(base.components.bonusPct, 10);
-  assert.equal(base.components.matchPct, 4);
-  assert.equal(base.components.health, 12000);
-  assert.equal(base.components.ptoDays, 15);
-  assert.equal(base.match401kGap.baselinePct, 6);
-  const over = runWith(`${profile}  estimate_defaults:\n    bonus_pct: 20\n    health: 5000\n  match_baseline_pct: 5\n`,
-    'all-in-comp.mjs', ['--base', '100000', '--json']);
-  assert.equal(over.components.bonusPct, 20);
-  assert.equal(over.components.health, 5000);
-  assert.equal(over.match401kGap.baselinePct, 5);
+  assert.equal(base.components.bonusPct, 0);
+  assert.equal(base.components.matchPct, 0);
+  assert.equal(base.components.health, 0);
+  assert.equal(base.components.ptoDays, 0);
+  assert.equal(base.allIn, 100000);
+  assert.equal(base.match401kGap, null);
+  assert.ok(base.notGiven.includes('bonus: not given, left out'));
+  const given = runWith(`${profile}  match_baseline_pct: 5\n`, 'all-in-comp.mjs', ['--base', '100000', '--match', '3', '--json']);
+  assert.equal(given.components.matchPct, 3);
+  assert.equal(given.match401kGap.baselinePct, 5);
 });
 
 test('all-in-comp: hardcoded current fallback follows the profile when nothing else parses', () => {

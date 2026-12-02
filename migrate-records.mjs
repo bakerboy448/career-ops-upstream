@@ -8,7 +8,8 @@
  *   - metro      -> US metro of the location (new)
  *   - remote     -> work mode, filled from the raw location text when empty
  *   - company    -> one canonical employer name (lib/company-canon.mjs); normalized_company follows
- *   - salary     -> annual base: an hourly-looking scan-history range is multiplied by HOURS_PER_YEAR
+ *   - salary     -> the posted figures as given: a range an older run multiplied by HOURS_PER_YEAR
+ *                   is restored from pay_raw, and a period the source never stated is cleared
  *   - title_level-> level word of the title (lib/title-level.mjs); the title text is untouched
  *
  * Stores: data/scan-history.tsv, data/pipeline.md, jds/*.md headers, data/applications.md and
@@ -35,7 +36,7 @@ import { normalizeLocation } from './lib/location-normalize.mjs';
 import { canonicalCompany } from './lib/company-canon.mjs';
 import { deriveTitleLevel } from './lib/title-level.mjs';
 import { deriveWorkMode, payCellsForOffer } from './lib/offer-fields.mjs';
-import { HOURS_PER_YEAR } from './lib/comp-fields.mjs';
+import { parseCompText } from './lib/comp-fields.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
@@ -60,23 +61,54 @@ class Tally {
   }
 }
 
-/** Hourly-looking range (7..500) -> annual, same test as comp-fields parseCompText. */
-export function annualizeRange(minStr, maxStr) {
-  const lo = Number(minStr || maxStr);
-  const hi = Number(maxStr || minStr);
-  if (!(lo >= 7 && hi <= 500 && lo <= hi)) return [minStr, maxStr, false];
-  const up = (v) => (v ? String(Math.round(Number(v) * HOURS_PER_YEAR)) : v);
-  return [up(minStr), up(maxStr), true];
+const CAREERS_API = 'employer careers API';
+const cell = (n) => (n == null ? '' : String(Math.round(n * 100) / 100));
+
+/**
+ * The posted figures for a stored pay row. Older runs multiplied a small
+ * figure by HOURS_PER_YEAR and guessed a period; the figures as given survive
+ * in pay_raw ("22-33 USD" from a careers API, the posting's text otherwise).
+ *
+ * A lone careers-API figure goes back on the side the row already filled
+ * (`maxOnly`), since pay_raw does not say which side it was.
+ *
+ * @returns {{min:string,max:string,period:string}|null} null when pay_raw gives nothing to restore from
+ */
+export function postedFromRaw(paySource, payRaw, period, { maxOnly = false } = {}) {
+  if (!payRaw) return null;
+  if (paySource === CAREERS_API) {
+    const m = /^(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?(?: [A-Z]{3})?$/.exec(payRaw.trim());
+    if (!m) return null;
+    // A careers-API figure states no period: a stored one was inferred.
+    if (m[2] == null) return maxOnly ? { min: '', max: m[1], period: '' } : { min: m[1], max: '', period: '' };
+    return { min: m[1], max: m[2], period: '' };
+  }
+  const p = parseCompText(payRaw);
+  if (!p || (p.min == null && p.max == null)) return null;
+  return { min: cell(p.min), max: cell(p.max), period: p.period == null ? '' : period };
 }
 
-/** @returns {{text:string, rows:number, tally:Tally, salaryAnnualized:number}} */
+/** Restore one row's salary cells and period from pay_raw; true when anything changed. */
+function restorePosted(get, set, fields) {
+  const maxOnly = !get(fields.min) && Boolean(get(fields.max));
+  const posted = postedFromRaw(get(fields.source), get(fields.raw), get(fields.period), { maxOnly });
+  if (!posted) return false;
+  const before = [get(fields.min), get(fields.max), get(fields.period)].join('|');
+  set(fields.min, posted.min);
+  set(fields.max, posted.max);
+  set(fields.period, posted.period);
+  if (fields.mid) set(fields.mid, posted.min && posted.max ? cell((Number(posted.min) + Number(posted.max)) / 2) : '');
+  return before !== [posted.min, posted.max, posted.period].join('|');
+}
+
+/** @returns {{text:string, rows:number, tally:Tally, salaryRestored:number}} */
 export function migrateScanHistoryText(raw, tally = new Tally(), readJd = null) {
   const lines = raw.replace(/\r\n/g, '\n').split('\n');
   const endsWithNewline = lines[lines.length - 1] === '';
   if (endsWithNewline) lines.pop();
-  if (!lines.length || lines[0].split('\t')[0] !== 'url') return { text: raw, rows: 0, tally, salaryAnnualized: 0, refused: 'no header' };
+  if (!lines.length || lines[0].split('\t')[0] !== 'url') return { text: raw, rows: 0, tally, salaryRestored: 0, refused: 'no header' };
   const out = [HEADER];
-  let rows = 0; let salaryAnnualized = 0; let payBackfilled = 0;
+  let rows = 0; let salaryRestored = 0; let payBackfilled = 0;
   for (const line of lines.slice(1)) {
     if (!line.trim()) { out.push(line); continue; }
     const cells = line.split('\t');
@@ -94,17 +126,15 @@ export function migrateScanHistoryText(raw, tally = new Tally(), readJd = null) 
     set('metro', norm.metro);
     set('company', company);
     set('normalized_company', normalizeCompanyName(company));
-    const rawMin = get('salary_min'); const rawMax = get('salary_max');
-    const [smin, smax, did] = annualizeRange(rawMin, rawMax);
-    if (did) { set('salary_min', smin); set('salary_max', smax); salaryAnnualized++; }
+    const smin = get('salary_min'); const smax = get('salary_max');
     if ((smin || smax) && !get('pay_source')) {
-      set('pay_mid', smin && smax ? String(Math.round((Number(smin) + Number(smax)) / 2)) : '');
-      set('period_original', did ? 'hour' : 'year');
-      set('pay_source', 'employer careers API');
-      set('pay_confidence', did ? 'parsed with assumptions' : 'exact posted');
-      set('pay_raw', [rawMin, rawMax].filter(Boolean).join('-') + (get('salary_currency') ? ` ${get('salary_currency')}` : ''));
-      tally.see('pay_source', '', 'employer careers API');
-      tally.see('pay_confidence', '', did ? 'parsed with assumptions' : 'exact posted');
+      set('pay_mid', smin && smax ? cell((Number(smin) + Number(smax)) / 2) : '');
+      set('period_original', '');
+      set('pay_source', CAREERS_API);
+      set('pay_raw', [smin, smax].filter(Boolean).join('-') + (get('salary_currency') ? ` ${get('salary_currency')}` : ''));
+      tally.see('pay_source', '', CAREERS_API);
+    } else if (restorePosted(get, set, { min: 'salary_min', max: 'salary_max', period: 'period_original', mid: 'pay_mid', source: 'pay_source', raw: 'pay_raw' })) {
+      salaryRestored++;
     }
     if (readJd && !get('pay_raw') && !get('salary_min') && !get('salary_max')) {
       const stated = payCellsForOffer({ description: readJd(get('jd_file'), get('url')) ?? '' });
@@ -120,7 +150,7 @@ export function migrateScanHistoryText(raw, tally = new Tally(), readJd = null) 
     rows++;
     out.push(cells.join('\t'));
   }
-  return { text: out.join('\n') + (endsWithNewline ? '\n' : ''), rows, tally, salaryAnnualized, payBackfilled };
+  return { text: out.join('\n') + (endsWithNewline ? '\n' : ''), rows, tally, salaryRestored, payBackfilled };
 }
 
 const LABELED = /^(?:posted|note|trust\w*|mode):/i;
@@ -156,7 +186,7 @@ function setKey(header, key, value, anchor) {
   return a.test(header) ? header.replace(a, (m) => `${m}\n${line}`) : header;
 }
 
-export function migrateJdText(raw, tally = new Tally()) {
+export function migrateJdText(raw, tally = new Tally(), readRaw = null) {
   const m = raw.match(/^---\n([\s\S]*?)\n---\n/);
   if (!m) return { text: raw, changed: false };
   let h = m[1];
@@ -175,15 +205,22 @@ export function migrateJdText(raw, tally = new Tally()) {
   h = setKey(h, 'metro', norm.metro, 'location');
   if (!val('remote')) h = setKey(h, 'remote', deriveWorkMode({ location: locRaw, title: val('title') }) || norm.workMode, 'metro');
   h = setKey(h, 'title_level', deriveTitleLevel(val('title')), 'seniority');
-  const rawMin = val('salary_min'); const rawMax = val('salary_max');
-  const [smin, smax, did] = annualizeRange(rawMin, rawMax);
-  if (did) { h = setKey(h, 'salary_min', smin, 'seniority'); h = setKey(h, 'salary_max', smax, 'salary_min'); }
+  const smin = val('salary_min'); const smax = val('salary_max');
   if ((smin || smax) && !val('pay_source')) {
-    h = setKey(h, 'pay_mid', smin && smax ? String(Math.round((Number(smin) + Number(smax)) / 2)) : '', 'salary_currency');
-    h = setKey(h, 'period_original', did ? 'hour' : 'year', 'pay_mid');
-    h = setKey(h, 'pay_source', 'employer careers API', 'period_original');
-    h = setKey(h, 'pay_confidence', did ? 'parsed with assumptions' : 'exact posted', 'pay_source');
+    h = setKey(h, 'pay_mid', smin && smax ? cell((Number(smin) + Number(smax)) / 2) : '', 'salary_currency');
+    h = setKey(h, 'period_original', '', 'pay_mid');
+    h = setKey(h, 'pay_source', CAREERS_API, 'period_original');
+  } else if (val('pay_source') === CAREERS_API && val('period_original')) {
+    // JD headers carry no pay_raw: restore the careers-API figures from the scan-history row.
+    const posted = postedFromRaw(CAREERS_API, readRaw ? readRaw(val('url')) : '', '', { maxOnly: !val('salary_min') && Boolean(val('salary_max')) });
+    if (posted) {
+      h = setKey(h, 'salary_min', posted.min, 'seniority');
+      h = setKey(h, 'salary_max', posted.max, 'salary_min');
+      h = setKey(h, 'pay_mid', posted.min && posted.max ? cell((Number(posted.min) + Number(posted.max)) / 2) : '', 'salary_currency');
+    }
+    h = setKey(h, 'period_original', '', 'pay_mid');
   }
+  h = h.replace(/^pay_confidence:.*\n?/m, '');
   const text = raw.replace(m[0], `---\n${h}\n---\n`);
   return { text, changed: text !== raw };
 }
@@ -259,7 +296,7 @@ export async function migrateRoot(root, { apply = false, rebuild = true } = {}) 
     if (!fs.existsSync(file)) return;
     const raw = fs.readFileSync(file, 'utf8');
     const r = fn(raw);
-    report.stores[rel] = { rows: r.rows ?? undefined, changed: r.text !== raw, ...(r.salaryAnnualized !== undefined ? { salaryAnnualized: r.salaryAnnualized } : {}), ...(r.payBackfilled !== undefined ? { payBackfilled: r.payBackfilled } : {}) };
+    report.stores[rel] = { rows: r.rows ?? undefined, changed: r.text !== raw, ...(r.salaryRestored !== undefined ? { salaryRestored: r.salaryRestored } : {}), ...(r.payBackfilled !== undefined ? { payBackfilled: r.payBackfilled } : {}) };
     if (apply && r.text !== raw) atomic(file, r.text);
   };
 
@@ -287,13 +324,28 @@ export async function migrateRoot(root, { apply = false, rebuild = true } = {}) 
   doText('data/applications.md', (raw) => migrateTrackerMd(raw, t));
   doText('data/portal-health.tsv', (raw) => migratePortalHealthText(raw, t));
 
+  // url -> careers-API pay_raw, for JD headers written before pay_raw existed there.
+  let rawByUrl = null;
+  const readRaw = (url) => {
+    if (!rawByUrl) {
+      rawByUrl = new Map();
+      const text = readInRoot('data/scan-history.tsv') ?? '';
+      for (const line of text.split('\n').slice(1)) {
+        const cells = line.split('\t');
+        if (unescapeFormulaCell(cells[COL.pay_source] ?? '') !== CAREERS_API) continue;
+        const raw = unescapeFormulaCell(cells[COL.pay_raw] ?? '');
+        if (raw && !rawByUrl.has(cells[COL.url])) rawByUrl.set(cells[COL.url], raw);
+      }
+    }
+    return rawByUrl.get(url) ?? '';
+  };
   const jdsDir = path.join(root, 'jds');
   if (fs.existsSync(jdsDir)) {
     let n = 0; let c = 0;
     for (const f of fs.readdirSync(jdsDir).filter((x) => x.endsWith('.md'))) {
       const file = path.join(jdsDir, f);
       const raw = fs.readFileSync(file, 'utf8');
-      const r = migrateJdText(raw, t);
+      const r = migrateJdText(raw, t, readRaw);
       n++;
       if (r.changed) { c++; if (apply) atomic(file, r.text); }
     }

@@ -6,12 +6,12 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { CompRow } from "@/lib/comp-server";
 import type { profileComp } from "@/lib/comp.mjs";
 import {
-  CONFIDENCE_STEPS,
   SALARY_GROUPS,
   SOURCE_FILTERS,
   formatMoney,
   sourceFilterKey,
   formatPayRange,
+  formatPosted,
   salaryView,
 } from "@/lib/comp.mjs";
 import { PaySourceBadge } from "@/components/pay-range";
@@ -34,8 +34,6 @@ export function SalaryView({ rows, profile }: { rows: CompRow[]; profile: Return
   const group = SALARY_GROUPS.includes(params.get("group") ?? "") ? (params.get("group") as string) : "role";
   const srcKey = sourceFilterKey(params.get("src")) as SourceKey | null;
   const src: SourceKey | null = srcKey && (SOURCE_KEYS as string[]).includes(srcKey) ? srcKey : null;
-  const pConf = parseFloat(params.get("conf") ?? "");
-  const conf = Number.isFinite(pConf) && pConf > 0 && pConf <= 1 ? pConf : 0;
   const status = params.get("status") ?? "";
   const q = params.get("q") ?? "";
   const loc = params.get("loc") ?? "";
@@ -63,12 +61,11 @@ export function SalaryView({ rows, profile }: { rows: CompRow[]; profile: Return
       salaryView(rows, profile, {
         groupBy: group,
         source: src ? [...SOURCE_FILTERS[src]] : null,
-        minConfidence: conf,
         status: status || null,
         q,
         location: loc,
       }),
-    [rows, profile, group, src, conf, status, q, loc],
+    [rows, profile, group, src, status, q, loc],
   );
 
   const money = (n: number | null | undefined) => formatMoney(n ?? null, view.currency);
@@ -80,7 +77,7 @@ export function SalaryView({ rows, profile }: { rows: CompRow[]; profile: Return
     view.targetMin != null
       ? formatPayRange({ min: view.targetMin, max: view.targetMax ?? view.targetMin, currency: view.currency })
       : "—";
-  const hasFilters = Boolean(src || conf || status || q || loc);
+  const hasFilters = Boolean(src || status || q || loc);
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8 max-sm:pb-24">
@@ -88,6 +85,7 @@ export function SalaryView({ rows, profile }: { rows: CompRow[]; profile: Return
       <p className="mt-1 text-sm text-muted">
         Annual pay in {view.currency} for {view.counts.withPay} of {view.counts.total} tracked roles
         {view.counts.noPay > 0 && ` · ${view.counts.noPay} not posted`}
+        {view.counts.notCompared > 0 && ` · ${view.counts.notCompared} posted without a period or currency, not compared`}
         {view.counts.otherCurrency > 0 && ` · ${view.counts.otherCurrency} in a currency that could not be converted`}.
         {" "}Only pay ranges stated in the posting are used. A role with no posted range shows as not posted and is left out of every pay figure; pay is never estimated. Hourly x 2080 h; OTE reduced to base where the posting states the split.
       </p>
@@ -143,17 +141,6 @@ export function SalaryView({ rows, profile }: { rows: CompRow[]; profile: Return
             ))}
           </select>
         </label>
-        <label className="inline-flex items-center gap-1.5 text-faint" title="Confidence of the normalised pay range">
-          Conf
-          <select value={conf || ""} onChange={(e) => setParams({ conf: e.target.value || null })} className={selectCls}>
-            <option value="">any</option>
-            {CONFIDENCE_STEPS.map((v) => (
-              <option key={v} value={v}>
-                ≥ {Math.round(v * 100)}%
-              </option>
-            ))}
-          </select>
-        </label>
         <label className="inline-flex items-center gap-1.5 text-faint">
           Status
           <select value={status} onChange={(e) => setParams({ status: e.target.value || null })} className={selectCls}>
@@ -168,7 +155,7 @@ export function SalaryView({ rows, profile }: { rows: CompRow[]; profile: Return
         {hasFilters && (
           <button
             type="button"
-            onClick={() => setParams({ src: null, conf: null, status: null, q: null, loc: null })}
+            onClick={() => setParams({ src: null, status: null, q: null, loc: null })}
             className="text-faint transition-colors hover:text-brand-text"
           >
             Clear filters
@@ -255,13 +242,15 @@ export function SalaryView({ rows, profile }: { rows: CompRow[]; profile: Return
                     <span className="text-muted"> · {r.role}</span>
                     {r.location && <span className="text-faint"> · {r.location}</span>}
                   </span>
-                  <span className="shrink-0 tabular-nums text-muted" title={r.range.cited ?? undefined}>
-                    {formatPayRange(r.range)}
-                    {r.range.hourly && <sup className="ml-0.5 text-[10px] font-medium text-faint">hr</sup>}
+                  <span
+                    className="shrink-0 tabular-nums text-muted"
+                    title={`Compared as ${formatPayRange(r.range)}/yr${r.range.cited ? ` · posting: ${r.range.cited}` : ""}`}
+                  >
+                    {r.posted ? formatPosted(r.posted) : formatPayRange(r.range)}
                   </span>
                   <PaySourceBadge source={r.range.source} />
                   <span className="hidden w-28 shrink-0 text-right text-xs text-faint sm:block" title={r.range.paySource ?? undefined}>
-                    {r.range.payConfidence ?? (r.range.flags.includes("wide_range") ? "wide range" : r.range.basis && r.range.basis !== "base" ? (r.range.basis === "ote" ? "OTE" : "total comp") : "")}
+                    {r.range.flags.includes("wide_range") ? "wide range" : r.range.basis && r.range.basis !== "base" ? (r.range.basis === "ote" ? "OTE" : "total comp") : ""}
                   </span>
                   <span
                     className={cn(

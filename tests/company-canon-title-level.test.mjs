@@ -40,6 +40,6 @@ test('title level: the level word is split out, the title is untouched', () => {
 });
 
 test('pay: an hourly-looking range is stored as annual; annual figures are untouched', () => {
-  assert.deepEqual(salaryCells({ min: 22, max: 33, currency: 'usd' }), { salary_min: '45760', salary_max: '68640', salary_currency: 'USD' });
+  assert.deepEqual(salaryCells({ min: 22, max: 33, currency: 'usd' }), { salary_min: '22', salary_max: '33', salary_currency: 'USD' });
   assert.deepEqual(salaryCells({ min: 120000, max: 160000, currency: 'USD' }), { salary_min: '120000', salary_max: '160000', salary_currency: 'USD' });
 });

@@ -108,7 +108,6 @@ const MACHINE_SUMMARY_FIELDS = new Set([
   'comp_period',
   'comp_type',
   'comp_source',
-  'comp_confidence',
 ]);
 
 const args = process.argv.slice(2);
