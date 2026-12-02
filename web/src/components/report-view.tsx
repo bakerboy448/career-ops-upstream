@@ -41,6 +41,7 @@ import { getT } from "@/lib/i18n/server";
 import type { T } from "@/lib/i18n";
 import type { CompFields } from "@/lib/comp-server";
 import { PayBlock, type PayTarget } from "@/components/pay-range";
+import { ShiftBlock } from "@/components/shift-line";
 
 function applyLineDisplay(t: T, line: string): string {
   switch (line) {
@@ -190,6 +191,7 @@ export async function ReportView({
           </div>
         )}
         {comp && <PayBlock comp={comp} target={payTarget} />}
+        {comp && <ShiftBlock comp={comp} />}
       </header>
       {app && <RoleChangeRadar id={id} company={app.company} title={app.role} />}
 

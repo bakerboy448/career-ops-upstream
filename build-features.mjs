@@ -19,6 +19,7 @@ import { canonicalCompany } from './lib/company-canon.mjs';
 import { normalizeUrl } from './url-key.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
 import { companyTypeOf, readScoringRules } from './lib/scoring-profile.mjs';
+import { NOT_STATED as NO_SHIFT, SHIFT_FIELDS, readShiftFields } from './lib/shift-fields.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { parseScanHistoryLine } from './lib/scan-history-columns.mjs';
 import { deriveTitleLevel } from './lib/title-level.mjs';
@@ -173,6 +174,8 @@ function buildRow(file, md) {
     risk_summary: ms.risk_summary && typeof ms.risk_summary === 'object' ? ms.risk_summary : {},
     // structured pay range from the Machine Summary (null until scored or backfilled)
     ...compFields,
+    // stated shift, hours and schedule (shift-fields.mjs); "not stated" until backfilled
+    ...Object.fromEntries(SHIFT_FIELDS.map((k) => [k, (readShiftFields(md) ?? NO_SHIFT)[k]])),
     // derived neutral features
     salary_min: salary ? salary.min : null,
     salary_max: salary ? salary.max : null,

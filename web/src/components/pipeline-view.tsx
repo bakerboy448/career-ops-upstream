@@ -27,6 +27,8 @@ import { postingHref, postingLabel } from "@/lib/posting-url.mjs";
 import type { CompFields } from "@/lib/comp-server";
 import { SOURCE_FILTERS, formatMoney, payRange, sourceFilterKey } from "@/lib/comp.mjs";
 import { PayRange } from "@/components/pay-range";
+import { ShiftLine } from "@/components/shift-line";
+import { SHIFT_FILTERS, matchesShift, shiftFilterKey, weekendFilterKey } from "@/lib/shift.mjs";
 import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
 import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave } from "@/lib/status-save-hold.mjs";
@@ -233,6 +235,8 @@ export function PipelineView({
   const pPay = parseFloat(params.get("pay") ?? "");
   const payFilter: number | null = Number.isFinite(pPay) && pPay > 0 ? pPay : null;
   const srcFilter = sourceFilterKey(params.get("src")) as SourceKey | null;
+  const shiftFilter = shiftFilterKey(params.get("shift"));
+  const weekendFilter = weekendFilterKey(params.get("wknd"));
   const sort = { key: sortKey, dir: sortDir };
   const commuteOn = commute != null;
   const { max: maxCommute, remote: commuteRemote, unknown: commuteUnknown } = commuteOn ? commuteFilterFromParams(params) : NO_COMMUTE_FILTER;
@@ -528,9 +532,10 @@ export function PipelineView({
         const range = payRange(pay[r.n]);
         if (range == null || range.max < payFilter) return false;
       }
+      if (!matchesShift(pay[r.n], shiftFilter, weekendFilter)) return false;
       return true;
     },
-    [pay, payFilter, srcFilter],
+    [pay, payFilter, srcFilter, shiftFilter, weekendFilter],
   );
 
   const onTab = useMemo(() => {
@@ -566,7 +571,7 @@ export function PipelineView({
   const cursor = trackerCursorIndex(filteredKeys, cursorAnchor);
   const cursorKey = filteredKeys[cursor] ?? "";
 
-  const filtering = query !== "" || minFilter != null || maxCommute != null || payFilter != null || srcFilter != null;
+  const filtering = query !== "" || minFilter != null || maxCommute != null || payFilter != null || srcFilter != null || shiftFilter != null || weekendFilter != null;
   const tabLabel = tab === "ALL" ? null : tab.charAt(0) + tab.slice(1).toLowerCase();
   // The empty state needs the All-tab match count. Memoize it with the same
   // inputs as the table filter so a keystroke, while the deferred query is
@@ -613,7 +618,7 @@ export function PipelineView({
       ? empty.heading
       : t("{shown} of {total} shown", { shown: filtered.length, total: tabRows.length });
 
-  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${payFilter ?? ""}|${srcFilter ?? ""}|${maxCommute ?? ""}|${commuteRemote}|${commuteUnknown}|${filtered.length}`;
+  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${payFilter ?? ""}|${srcFilter ?? ""}|${shiftFilter ?? ""}|${weekendFilter ?? ""}|${maxCommute ?? ""}|${commuteRemote}|${commuteUnknown}|${filtered.length}`;
   const [windowState, setWindowState] = useState<{ key: string; span: { start: number; end: number } } | null>(null);
   // Until the next measurement after a filter change, keep the last measured
   // rows (fitted to the new count) so a row on screen keeps its editor state.
@@ -1217,6 +1222,33 @@ export function PipelineView({
               ))}
             </select>
           </label>
+          <label className="inline-flex items-center gap-1.5 text-faint" title="Shift the posting states. Postings that state none show as not stated.">
+            Shift
+            <select
+              value={shiftFilter ?? ""}
+              onChange={(e) => setParams({ shift: e.target.value || null })}
+              className="rounded-md border border-border bg-surface/60 px-2 py-1 text-xs text-foreground outline-none focus:border-brand/50"
+            >
+              <option value="">any</option>
+              {SHIFT_FILTERS.map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-faint" title="Weekend work the posting states">
+            Weekends
+            <select
+              value={weekendFilter ?? ""}
+              onChange={(e) => setParams({ wknd: e.target.value || null })}
+              className="rounded-md border border-border bg-surface/60 px-2 py-1 text-xs text-foreground outline-none focus:border-brand/50"
+            >
+              <option value="">any</option>
+              <option value="none">no weekends</option>
+              <option value="works">weekends required</option>
+            </select>
+          </label>
           <Link href="/salary" className="ml-auto text-faint transition-colors hover:text-brand-text">
             Salary view →
           </Link>
@@ -1642,6 +1674,7 @@ const TrackerRow = memo(function TrackerRow({
       </td>
       <td className="px-4 py-3 text-muted max-sm:hidden">
         <PayRange comp={comp} />
+        <ShiftLine comp={comp} />
       </td>
       <td className="whitespace-nowrap px-4 py-3 text-muted">
         <StatusSelect

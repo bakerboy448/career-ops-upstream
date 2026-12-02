@@ -76,6 +76,7 @@ import {
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
+import { SHIFT_FIELDS, readShiftFields } from './lib/shift-fields.mjs';
 import { metroOfLocation } from './lib/offer-fields.mjs';
 import { deriveTitleLevel } from './lib/title-level.mjs';
 import { homePlace, localizeComp, readHomeLocation } from './lib/pay-bands.mjs';
@@ -328,6 +329,8 @@ export const SALARY_COLUMN_TYPES = {
   pay_usd_min: 'REAL', pay_usd_max: 'REAL', pay_usd_mid: 'REAL', pay_fx_source: 'TEXT', pay_fx_date: 'TEXT', pay_fx_rate: 'REAL',
   period_original: 'TEXT', pay_type: 'TEXT', pay_source: 'TEXT', pay_raw: 'TEXT',
   comp_cited: 'TEXT', salary_flags: 'TEXT', pay_location: 'TEXT', pay_bands: 'TEXT',
+  shift_class: 'TEXT', shift_start: 'TEXT', shift_end: 'TEXT', shift_weekend: 'TEXT',
+  shift_employment: 'TEXT', shift_fte: 'REAL', shift_raw: 'TEXT',
 };
 export const SALARY_COLUMNS = Object.keys(SALARY_COLUMN_TYPES);
 const PAY_KEYS = ['pay_min', 'pay_max', 'pay_mid', 'pay_currency', 'pay_usd_min', 'pay_usd_max', 'pay_usd_mid', 'pay_fx_source', 'pay_fx_date', 'pay_fx_rate', 'period_original', 'pay_type', 'pay_source', 'pay_raw'];
@@ -357,6 +360,7 @@ export function payForReport(reportCell, { profile, locations, home = null, role
     try { md = readFileSync(path, 'utf-8'); } catch { md = null; }
   }
   const ms = md ? loadMachineSummary(md) : null;
+  const shift = md ? readShiftFields(md) : null;
   let fields = ms ? normalizeCompFields(ms) : null;
   let text = typeof ms?.advertised_comp === 'string' ? ms.advertised_comp : '';
   // The scorer writes advertised_comp but not always comp_source: read the
@@ -390,6 +394,7 @@ export function payForReport(reportCell, { profile, locations, home = null, role
     salary ? salary.flags.join(',') : null,
     local ? local.label : null,
     local ? JSON.stringify(local.bands) : null,
+    ...SHIFT_FIELDS.map((key) => shift ? shift[key] : null),
   ];
 }
 
