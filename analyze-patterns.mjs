@@ -100,6 +100,14 @@ const MACHINE_SUMMARY_FIELDS = new Set([
   'positioning_band',
   'positioning_band_reason',
   'positioning_band_evidence',
+  // Structured pay range (lib/comp-fields.mjs). Persisted by tracker.mjs into
+  // applications.db and by build-features.mjs into features.json.
+  'comp_min',
+  'comp_max',
+  'comp_currency',
+  'comp_period',
+  'comp_type',
+  'comp_source',
 ]);
 
 const args = process.argv.slice(2);
