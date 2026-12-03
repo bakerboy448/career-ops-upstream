@@ -76,6 +76,10 @@ import {
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { payRecord, NO_PAY } from './lib/pay-record.mjs';
+import { metroOfLocation } from './lib/location-normalize.mjs';
+import { deriveTitleLevel } from './lib/title-level.mjs';
+import { homePlace, localizeComp, readHomeLocation } from './lib/pay-bands.mjs';
+import { normalizeUrl } from './url-key.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 
 /**
@@ -319,14 +323,14 @@ const COMP_COLUMN_TYPES = {
  */
 export const SALARY_COLUMN_TYPES = {
   salary_min: 'REAL', salary_max: 'REAL', salary_mid: 'REAL', salary_currency: 'TEXT',
-  salary_basis: 'TEXT',
+  salary_basis: 'TEXT', location: 'TEXT', metro: 'TEXT', title_level: 'TEXT',
   pay_min: 'REAL', pay_max: 'REAL', pay_mid: 'REAL', pay_currency: 'TEXT',
-  pay_usd_min: 'REAL', pay_usd_max: 'REAL', pay_usd_mid: 'REAL', pay_fx_source: 'TEXT', pay_fx_date: 'TEXT',
+  pay_usd_min: 'REAL', pay_usd_max: 'REAL', pay_usd_mid: 'REAL', pay_fx_source: 'TEXT', pay_fx_date: 'TEXT', pay_fx_rate: 'REAL',
   period_original: 'TEXT', pay_type: 'TEXT', pay_source: 'TEXT', pay_raw: 'TEXT',
-  comp_cited: 'TEXT', salary_flags: 'TEXT',
+  comp_cited: 'TEXT', salary_flags: 'TEXT', pay_location: 'TEXT', pay_bands: 'TEXT',
 };
 export const SALARY_COLUMNS = Object.keys(SALARY_COLUMN_TYPES);
-const PAY_KEYS = ['pay_min', 'pay_max', 'pay_mid', 'pay_currency', 'pay_usd_min', 'pay_usd_max', 'pay_usd_mid', 'pay_fx_source', 'pay_fx_date', 'period_original', 'pay_type', 'pay_source', 'pay_raw'];
+const PAY_KEYS = ['pay_min', 'pay_max', 'pay_mid', 'pay_currency', 'pay_usd_min', 'pay_usd_max', 'pay_usd_mid', 'pay_fx_source', 'pay_fx_date', 'pay_fx_rate', 'period_original', 'pay_type', 'pay_source', 'pay_raw'];
 
 /**
  * Add the pay columns to an index created before they existed. Idempotent:
@@ -346,7 +350,7 @@ function missingCompColumns(db) {
 }
 
 /** comp_* and salary_* values for one tracker row from its report, in COMP_FIELDS then SALARY_COLUMNS order. */
-export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(getCareerOpsRoot()) } = {}) {
+export function payForReport(reportCell, { profile, locations, home = null, role = '', mdPath = resolveTrackerPath(getCareerOpsRoot()) } = {}) {
   const path = reportFileFor(reportCell, mdPath);
   let md = null;
   if (path) {
@@ -364,9 +368,13 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
       text = text || found.evidence?.[0] || '';
     }
   }
+  const local = localizeComp(fields, text, home);
+  if (local) fields = local.fields;
   const target = profile ?? { currency: 'USD', fxRates: {} };
   const salary = normalizeSalary(fields, { currency: target.currency, fxRates: target.fxRates, text });
   const pay = (fields && payRecord(fields, { text, derivedOn: localToday() })) || NO_PAY;
+  const url = md ? /^\*\*URL:\*\*\s*(\S+)/m.exec(md)?.[1] : null;
+  const location = url && locations ? locations.get(normalizeUrl(url)) ?? null : null;
   return [
     ...COMP_FIELDS.map((k) => (fields ? fields[k] : null)),
     salary ? salary.min : null,
@@ -374,10 +382,44 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
     salary ? salary.mid : null,
     salary ? salary.currency : null,
     salary ? salary.basis : null,
+    location,
+    location ? metroOfLocation(location) || null : null,
+    deriveTitleLevel(role) || null,
     ...PAY_KEYS.map((k) => (pay[k] === '' ? null : pay[k] ?? null)),
     salary ? salary.cited : null,
     salary ? salary.flags.join(',') : null,
+    local ? local.label : null,
+    local ? JSON.stringify(local.bands) : null,
   ];
+}
+
+export function loadScanLocations(root = getCareerOpsRoot()) {
+  const map = new Map();
+  let text;
+  try { text = readFileSync(join(root, 'data', 'scan-history.tsv'), 'utf-8'); } catch { return map; }
+  const lines = text.split(/\r?\n/);
+  const head = (lines[0] || '').split('\t');
+  const urlIdx = head.indexOf('url');
+  const locIdx = head.indexOf('location');
+  if (urlIdx === -1 || locIdx === -1) return map;
+  for (const line of lines.slice(1)) {
+    const cells = line.split('\t');
+    const url = cells[urlIdx];
+    const location = (cells[locIdx] || '').trim();
+    if (!url || !location) continue;
+    const key = normalizeUrl(url);
+    if (key && !map.has(key)) map.set(key, location);
+  }
+  return map;
+}
+
+export function compForReport(reportCell, mdPath = resolveTrackerPath(getCareerOpsRoot())) {
+  const file = reportFileFor(reportCell, mdPath);
+  let fields = null;
+  if (file) {
+    try { fields = normalizeCompFields(loadMachineSummary(readFileSync(file, 'utf-8'))); } catch { fields = null; }
+  }
+  return COMP_FIELDS.map((key) => fields ? fields[key] : null);
 }
 
 // The report cell is a markdown link, relative to the tracker file
@@ -398,13 +440,19 @@ function reportFileFor(reportCell, mdPath) {
 /**
  * Fingerprint of every input the derived pay columns read besides the tracker:
  * each linked report (size, mtime, ctime and whether it can be read) and the
- * profile currency and FX rates. sync stores it; ensureFresh compares it, so a
+ * profile currency, FX rates, home location, and scan-history version. sync stores it; ensureFresh compares it, so a
  * changed report or rate, or a report that could not be read at sync time,
  * rebuilds the pay columns. One stat per distinct report link per query.
  */
 function payInputsHash(reportCells, mdPath, profile = readProfileTarget()) {
   const h = createHash('sha256');
   h.update(JSON.stringify([profile.currency, Object.entries(profile.fxRates).sort()]));
+  let scanVersion = null;
+  try {
+    const stat = statSync(join(getCareerOpsRoot(), 'data', 'scan-history.tsv'));
+    scanVersion = [stat.size, stat.mtimeMs, stat.ctimeMs];
+  } catch { /* absent scan history */ }
+  h.update(JSON.stringify([readHomeLocation(getCareerOpsRoot()), scanVersion]));
   for (const cell of [...new Set(reportCells)].sort()) {
     let state = '';
     if (firstLinkTarget(cell)) {
@@ -895,8 +943,8 @@ function syncIndex(db, states, ctx) {
     db.exec('DELETE FROM applications');
     const payCols = [...COMP_FIELDS, ...SALARY_COLUMNS];
     const insertApp = db.prepare(`INSERT INTO applications (id, pos, date, company, role, score, status, pdf, report, notes, extras, ${payCols.join(', ')}) VALUES (${Array(11 + payCols.length).fill('?').join(', ')})`);
-    const payCtx = { profile: payProfile, mdPath: ctx.mdPath };
-    for (const a of apps) insertApp.run(a.id, a.pos, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, payCtx));
+    const payCtx = { profile: payProfile, locations: loadScanLocations(), home: homePlace(readHomeLocation(getCareerOpsRoot())), mdPath: ctx.mdPath };
+    for (const a of apps) insertApp.run(a.id, a.pos, a.date, a.company, a.role, a.score, a.status, a.pdf, a.report, a.notes, a.extras, ...payForReport(a.report, { ...payCtx, role: a.role }));
 
     // Status history, rebuilt per row from the ledger plus the observations
     // only a sync made (see buildStatusHistory). Rows that left the markdown

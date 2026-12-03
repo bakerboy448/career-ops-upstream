@@ -53,10 +53,11 @@ try {
   cpSync(join(ROOT, 'lib'), join(code, 'lib'), { recursive: true });
   for (const file of [
     'path-resolver.mjs', 'tracker-utils.mjs', 'tracker-parse.mjs', 'tracker-aliases.json',
-    'tracker.mjs', 'set-status.mjs', 'funnel-velocity.mjs', 'stats.mjs',
+    'tracker.mjs', 'set-status.mjs', 'funnel-velocity.mjs', 'stats.mjs', 'classify-tier.mjs',
     'followup-cadence.mjs', 'funnel-stages.mjs', 'role-matcher.mjs',
     'session-activity.mjs', 'check-jd-archive.mjs', 'jd-capture.mjs', 'templates/states.yml',
     'providers/_salary-text.mjs',
+    'url-key.mjs', 'himalayas-posting.mjs',
     'web/src/lib/core/tracker-files.mjs', 'web/src/lib/core/code-root.mjs',
   ]) {
     mkdirSync(dirname(join(code, file)), { recursive: true });
