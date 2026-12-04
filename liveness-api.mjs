@@ -46,6 +46,7 @@ import { VEJ_KEY_MONITOR } from './providers/vdab.mjs';
 import { PATH_BREAKING_CHAR, PATH_BREAKING_CHAR_ENCODED_ONCE } from './providers/arbeitsagentur.mjs';
 import { resolveHibobTenant } from './providers/hibob.mjs';
 import { atsVendorOf } from './ats-vendor.mjs';
+import { workdayFetch } from './providers/workday.mjs';
 import { linkedInJobId, linkedInGuestUrl } from './lib/linkedin-url.mjs';
 
 const TIMEOUT_MS = 8_000;
@@ -1243,7 +1244,7 @@ export async function checkLivenessViaApi(url, { boardCache } = {}) {
   try {
     let res;
     try {
-      res = await fetch(apiUrl, {
+      res = await (ats === 'workday' ? workdayFetch : fetch)(apiUrl, {
         method,
         headers: { 'user-agent': DEFAULT_USER_AGENT, accept: accept || 'application/json', ...headers },
         body,

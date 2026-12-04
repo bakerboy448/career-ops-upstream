@@ -14,6 +14,7 @@ import { currentConnectionScope, currentAbortSignal } from './_connection-scope.
 import { directConnect } from './_tls-connect.mjs';
 import { cachedText } from './_http-cache.mjs';
 import { paceHost } from './_host-pacing.mjs';
+import { fetchJsonViaCurl } from './_curl-fetch.mjs';
 import { normalizeUrl, aggregatorPostingId } from '../url-key.mjs';
 
 /** @typedef {import('./_types.js').Context} Context */
@@ -515,6 +516,11 @@ function fetchCachedBody(url, opts, maxBytes, json) {
  * @throws {Error} `code: 'response_too_large'` when the body exceeds `opts.maxBytes` (default DEFAULT_MAX_BODY_BYTES).
  */
 export async function fetchJson(url, opts = {}) {
+  if (opts.viaCurl) {
+    // undefined: no trusted egress proxy, so curl mode does not apply
+    const viaCurl = await fetchJsonViaCurl(url, opts);
+    if (viaCurl !== undefined) return viaCurl;
+  }
   const text = await fetchCachedBody(url, opts, resolveMaxBytes(opts.maxBytes), true);
   // res.json() stripped a leading UTF-8 BOM (the spec's UTF-8 decode does);
   // decoding the body as text and parsing it by hand does not, so a
