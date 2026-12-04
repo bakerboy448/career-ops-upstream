@@ -30,3 +30,35 @@ export function shiftParts(row) {
 }
 
 export const shiftLabel = (row) => shiftParts(row)?.join(" · ") ?? null;
+
+export const SHIFT_FILTERS = Object.freeze(["day", "evening", "night", "rotating", "not stated"]);
+export const WEEKEND_FILTERS = Object.freeze(["none", "works"]);
+
+/** ?shift= value -> SHIFT_FILTERS entry, or null. */
+export function shiftFilterKey(raw) {
+  const k = String(raw ?? "").toLowerCase();
+  return SHIFT_FILTERS.includes(k) ? k : null;
+}
+
+/** ?wknd= value -> "none" (no weekend work stated) | "works" (weekends required or rotating), or null. */
+export function weekendFilterKey(raw) {
+  const k = String(raw ?? "").toLowerCase();
+  return WEEKEND_FILTERS.includes(k) ? k : null;
+}
+
+/**
+ * Whether a row passes the shift and weekend filters. A row whose posting
+ * stated nothing (or an older index with no shift columns) is "not stated":
+ * it passes only the "not stated" shift choice and fails any weekend choice.
+ */
+export function matchesShift(row, shift, weekend) {
+  if (shift != null) {
+    const cls = CLASS_LABEL[row?.shift_class] ? row.shift_class : "not stated";
+    if (cls !== shift) return false;
+  }
+  if (weekend != null) {
+    const w = row?.shift_weekend;
+    if (weekend === "none" ? w !== "none" : !(w === "required" || w === "every other" || w === "every 3rd")) return false;
+  }
+  return true;
+}

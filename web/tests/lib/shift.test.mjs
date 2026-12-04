@@ -19,3 +19,30 @@ test("nothing stated, an older index, or no row shows nothing", () => {
   assert.equal(shiftParts({}), null);
   assert.equal(shiftParts(null), null);
 });
+
+import { matchesShift, shiftFilterKey, weekendFilterKey } from "../../src/lib/shift.mjs";
+
+test("filter keys accept only known values", () => {
+  assert.equal(shiftFilterKey("Night"), "night");
+  assert.equal(shiftFilterKey("not stated"), "not stated");
+  assert.equal(shiftFilterKey("graveyard"), null);
+  assert.equal(weekendFilterKey("none"), "none");
+  assert.equal(weekendFilterKey("yes"), null);
+});
+
+test("matchesShift filters by class and weekend; unstated rows are 'not stated'", () => {
+  const night = { shift_class: "night", shift_weekend: "every 3rd" };
+  const day = { shift_class: "day", shift_weekend: "none" };
+  const blank = { shift_class: "not stated", shift_weekend: "not stated" };
+  assert.equal(matchesShift(night, "night", null), true);
+  assert.equal(matchesShift(day, "night", null), false);
+  assert.equal(matchesShift(blank, "not stated", null), true);
+  assert.equal(matchesShift({}, "not stated", null), true);
+  assert.equal(matchesShift(night, "not stated", null), false);
+  assert.equal(matchesShift(day, null, "none"), true);
+  assert.equal(matchesShift(night, null, "none"), false);
+  assert.equal(matchesShift(night, null, "works"), true);
+  assert.equal(matchesShift(blank, null, "works"), false);
+  assert.equal(matchesShift(blank, null, "none"), false);
+  assert.equal(matchesShift(blank, null, null), true);
+});
