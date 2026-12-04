@@ -76,6 +76,10 @@ export function runPlanner(opts: {
   prompt: string;
   fieldCount: number;
   cwd: string;
+  /** Optional extra readable root (the baked SYSTEM code root) for the layer-aware
+   * folder-mount split: cwd is the user's DATA root, so the Claude planner gets
+   * --add-dir <addDir> to still reach the code root. Omitted on single-root installs. */
+  addDir?: string;
   /** Request start, so elapsed times in the log stay relative to the same t0 the caller reports. */
   t0: number;
   log: (m: string) => void;
@@ -92,7 +96,7 @@ export function runPlanner(opts: {
    */
   platform?: NodeJS.Platform;
 }): Promise<PlannerRun> {
-  const { cliId, spec, binPath, prompt, fieldCount, cwd, t0, log, platform } = opts;
+  const { cliId, spec, binPath, prompt, fieldCount, cwd, addDir, t0, log, platform } = opts;
   const scope = opts.allowed ? scopeFrom(opts.allowed) : ADVISOR_SCOPE;
 
   const isClaude = cliId === "claude";
@@ -101,7 +105,7 @@ export function runPlanner(opts: {
   // the planner doesn't need; it only reads local files).
   const buildArgs = (p: string) =>
     isClaude
-      ? ["-p", p, "--permission-mode", "acceptEdits", "--strict-mcp-config", "--allowedTools", scope.allowed, "--disallowedTools", `${scope.disallowed},${SECRET_READ_DENY}`]
+      ? ["-p", p, "--permission-mode", "acceptEdits", "--strict-mcp-config", "--allowedTools", scope.allowed, "--disallowedTools", `${scope.disallowed},${SECRET_READ_DENY}`, ...(addDir ? ["--add-dir", addDir] : [])]
       : spec.args(p);
   // A runtime with no verified fencing mechanism plans with its default access.
   // log() is the caller's non-fatal channel; it surfaces in the collapsed

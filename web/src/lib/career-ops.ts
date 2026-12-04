@@ -80,6 +80,11 @@ export function careerOpsRoot(): string {
   );
 }
 
+/** Absolute path to the engine checkout (SYSTEM layer: modes, templates, scripts). */
+export function careerOpsCodeRoot(): string {
+  return resolveCodeRoot(process.cwd(), process.env);
+}
+
 /**
  * Absolute path to a core root script (e.g. doctor, verify-portals). The `.mjs`
  * is assembled here from the bare name so the literal never appears as a direct

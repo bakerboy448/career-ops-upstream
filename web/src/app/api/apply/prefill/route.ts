@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
-import { careerOpsRoot, readMemory } from "@/lib/career-ops";
+import { careerOpsRoot, readMemory, careerOpsCodeRoot } from "@/lib/career-ops";
 import { profileRef } from "@/lib/core/profile-path.mjs";
 import { getSession } from "@/lib/apply/session";
 import { resolveSessionCv } from "@/lib/apply/cv";
@@ -109,7 +109,12 @@ export async function POST(req: Request) {
         binPath,
         prompt,
         fieldCount: s.fields.length,
+        // Layer-aware split: the planner runs with cwd = the user's DATA root
+        // (per-user mount) so USER files (cv.md, config/profile.yml) resolve
+        // relatively, and gets --add-dir <codeRoot> so Read/Glob can still reach
+        // the baked SYSTEM files.
         cwd: careerOpsRoot(),
+        addDir: careerOpsCodeRoot(),
         t0,
         log,
       });

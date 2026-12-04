@@ -3,7 +3,7 @@ import { buildConversationContext, MAX_CHAT_BYTES } from "@/lib/assistant-histor
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
-import { careerOpsRoot, readMemory, doctorState, rootScript } from "@/lib/career-ops";
+import { careerOpsRoot, readMemory, doctorState, rootScript, careerOpsCodeRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { profileRef } from "@/lib/core/profile-path.mjs";
 import { buildSystemPreamble } from "@/lib/assistant-preamble.mjs";
@@ -94,7 +94,9 @@ export async function POST(req: Request) {
   const setupLine = onboardingNeeded || generic === null || generic.length
     ? `\n\nSETUP STATE (authoritative — the SAME signal the home screen uses; trust it over guessing, and do NOT re-ask for anything already on file):\n- CV on file (cv.md): ${hasCv ? "YES — do NOT ask for it again; read it to be concrete" : "NO — this is the first thing to collect"}\n- Still missing: ${missing.length ? missing.join(", ") : "nothing"}${sampleProfile ? "\n- config/profile.yml still carries the example's sample email (copied from config/profile.example.yml): it is not the user's profile yet. Tell them why setup is still needed and ask for their own name, email and location. Put email in setProfile only together with their own name and location; if they decline either, leave email out so setup stays open" : ""}${personalizationLine}\nWhen onboarding, START at the first item actually missing. If the CV is already on file, SKIP step 1 entirely and go straight to the next missing prerequisite (usually the profile — target roles, comp, location), then the personalization sections still on the template.`
     : `\n\nSETUP STATE: this user is fully set up (CV + profile + scanner + personalization all on file). Do NOT run onboarding or ask for a CV — just help them with what they actually asked.`;
-  const prompt = `${buildSystemPreamble(profileRef(careerOpsRoot()))}${setupLine}${memoryLine}${pageLine}\n\n--- Conversation ---\n${convo}\nUser: ${message}\nAssistant:`;
+  // Fork: cwd is the user's DATA root; SYSTEM files live under the code root (--add-dir).
+  const pathsNote = `\n\nPATHS: your working directory holds the user's data (cv.md, ${profileRef(careerOpsRoot())}, reports/, data/, output/, .career-ops-web/); read those relatively. career-ops system files live under ${careerOpsCodeRoot()}; reference any system file (a baked mode, template, or *.mjs) by that absolute path.`;
+  const prompt = `${buildSystemPreamble(profileRef(careerOpsRoot()))}${pathsNote}${setupLine}${memoryLine}${pageLine}\n\n--- Conversation ---\n${convo}\nUser: ${message}\nAssistant:`;
 
   // Claude Code streams token-level deltas via stream-json + partial messages.
   // Other CLIs: pass their stdout through raw.
@@ -123,12 +125,18 @@ export async function POST(req: Request) {
         ADVISOR_SCOPE.allowed,
         "--disallowedTools",
         ADVISOR_SCOPE.disallowed,
+        // cwd is the data root; grant read access to the code root too so an
+        // absolute system-file read (a baked mode/template) resolves.
+        "--add-dir",
+        careerOpsCodeRoot(),
       ]
     : spec.args(p));
 
   // The advisor reads and fetches but must never write — the same intent the
   // Claude branch spells as Read,WebFetch,Glob,Grep with Bash/Write/Edit denied.
   // networkReadOnly, not localReadOnly, because WebFetch is in that allow list.
+  // cwd = the user's DATA root so the advisor's relative file reads (cv.md,
+  // reports/, data/applications.md, .career-ops-web/) hit the user's mount.
   let child;
   let spill: ReturnType<typeof spillOversizedPrompt> | undefined;
   try {
