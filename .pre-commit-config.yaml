@@ -1,0 +1,23 @@
+default_install_hook_types: [pre-commit, pre-push]
+repos:
+  - repo: local
+    hooks:
+      - id: syntax-lint
+        name: Syntax lint (npm run lint)
+        entry: npm run lint
+        language: system
+        types: [javascript]
+        pass_filenames: false
+      - id: dashboard-go-test
+        name: Dashboard Go tests
+        entry: go -C dashboard test ./...
+        language: system
+        pass_filenames: false
+        files: ^dashboard/
+        stages: [pre-push]
+      - id: changed-test-suites
+        name: Changed test suites (node test-all.mjs --only)
+        entry: sh -c 'for f in "$@"; do nice -n 19 node test-all.mjs --only "${f#tests/}" || exit 1; done' --
+        language: system
+        files: ^tests/.*\.test\.mjs$
+        stages: [pre-push]

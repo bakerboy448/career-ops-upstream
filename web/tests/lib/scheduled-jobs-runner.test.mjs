@@ -364,11 +364,13 @@ for (const [label, suffix, stale] of [["recover guard", ".lock.recover", true], 
   // lock's timeout, whose message keeps "lock timeout" (the routes map that to a
   // 409) and names the mkdir error, so a real permissions problem is still
   // distinguishable from a crowded lock.
-  test(`a persistent ${label} mkdir EPERM times out naming the error`, async () => {
+  test(`a persistent ${label} mkdir EPERM times out naming the error`, async (t) => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-mkdir-deadline-"));
     const resource = path.join(temp, "resource");
     if (stale) plantStaleLock(resource);
     const injected = injectMkdirFailures(`${resource}${suffix}`, "EPERM");
+    const startedAt = Date.now();
+    t.mock.method(Date, "now", () => startedAt + injected.attempts * 20);
     try {
       await assert.rejects(
         withResourceLock(resource, async () => {}, { retryMs: 1, timeoutMs: 40 }),

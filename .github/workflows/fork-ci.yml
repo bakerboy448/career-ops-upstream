@@ -1,0 +1,107 @@
+name: Fork CI
+
+# The only CI this private fork runs on a push to main, all on the self-hosted
+# runner. Upstream's own workflow files stay byte-identical and are disabled in
+# the repository (`gh workflow disable`), so a rebase never conflicts on them.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A force-push supersedes the running jobs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fork-commit-gate:
+    name: Fork commit gate
+    runs-on: [self-hosted, Linux, X64, career-ops]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      # The rules are in .github/scripts/fork-commit-gate.mjs.
+      - name: Every fork commit has a current FORK.md row
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags https://github.com/career-ops-hq/career-ops.git main
+          node .github/scripts/fork-commit-gate.mjs "$(git rev-parse FETCH_HEAD)"
+
+  test:
+    runs-on: [self-hosted, Linux, X64, career-ops]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Node floor (22.13) for syntax compatibility
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.13'
+      - run: npm run lint
+      - name: Set up Node 24 for the test suite
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          # The GitHub cache copies filled the 10 GB quota; the runner keeps its own.
+          cache: false
+      - run: npm install --ignore-scripts
+      # The runner's host pdflatex has no fontawesome; the repo's pinned tectonic
+      # is preferred and fetches the packages the templates need.
+      - run: node install-latex-engine.mjs
+      # A cold cache spends over a minute on the first compile, past the 30 s
+      # spawn timeout of the suites that compile.
+      - name: Warm the tectonic package cache
+        run: printf '\\documentclass{article}\\begin{document}x\\end{document}\n' | ./tectonic --outdir "$RUNNER_TEMP" -
+      # The suite also runs the web unit tests, and two of them drive a browser.
+      - run: npx playwright-core install chromium
+      - run: node test-all.mjs --quick
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/.github/scripts/bundled-chromium.mjs
+      - name: Go dashboard tests
+        run: go test ./...
+        working-directory: dashboard
+
+  web:
+    name: web typecheck + build
+    runs-on: [self-hosted, Linux, X64, career-ops]
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Install core dependencies
+        run: npm install --ignore-scripts
+        working-directory: .
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npx playwright-core install chromium
+      # The runner has no Google Chrome: .github/scripts/bundled-chromium.mjs.
+      - run: npm test
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/.github/scripts/bundled-chromium.mjs
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - name: Browser suites against the built app
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/.github/scripts/bundled-chromium.mjs
+        run: npm run test:browser

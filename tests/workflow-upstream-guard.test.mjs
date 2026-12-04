@@ -23,7 +23,8 @@ import { ROOT } from './helpers.mjs';
 
 const DIR = join(ROOT, '.github/workflows');
 const GUARD = "github.repository == 'career-ops-hq/career-ops'";
-const EXEMPT = new Set(['codeql.yml']);
+// The fork's own rebase and drift jobs run on the fork.
+const EXEMPT = new Set(['codeql.yml', 'upstream-drift.yml', 'upstream-rebase.yml', 'upstream-rebase-alert.yml']);
 const ALWAYS_GUARDED = new Set(['release.yml', 'sbom.yml', 'manifesto-guestbook.yml']);
 
 // The guard must be a top-level `&&` conjunct. A substring match would accept
