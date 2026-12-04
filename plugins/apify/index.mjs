@@ -25,12 +25,13 @@
 //         company:  [company, companyName]
 //         location: [location, formattedLocation]
 
-import { mkdirSync, writeFileSync, existsSync } from 'fs';
+import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'fs';
 import { createHash } from 'crypto';
-import { join } from 'path';
+import { join, dirname } from 'path';
 import * as yaml from 'js-yaml';
 import { hasToken, runActor } from './_apify.mjs';
 import { localToday } from '../../lib/local-today.mjs';
+import { renameSyncWithRetry } from '../../lib/rename-retry.mjs';
 
 const JDS_DIR = 'jds';
 const MIN_JD_BODY_CHARS = 50;
@@ -165,6 +166,39 @@ export function normalizeItem(item, fieldMap, defaults) {
   return out;
 }
 
+// Optional shared result cache (entry.cache_file + entry.ttl_hours). Lets several
+// users on one host pay for a single actor run: the first fetch inside the TTL
+// window calls Apify and writes the items, later fetches read them back. The
+// key is the actor plus input, so an edited search never reads stale items.
+function cacheKey(entry) {
+  return createHash('sha1').update(JSON.stringify([entry.actor, entry.input || {}])).digest('hex');
+}
+
+function readCache(entry) {
+  if (!entry.cache_file) return null;
+  try {
+    const c = JSON.parse(readFileSync(entry.cache_file, 'utf-8'));
+    const ttlMs = (Number(entry.ttl_hours) > 0 ? Number(entry.ttl_hours) : 20) * 3600_000;
+    if (c.key !== cacheKey(entry) || !Array.isArray(c.items)) return null;
+    if (Date.now() - Date.parse(c.fetched_at) > ttlMs) return null;
+    return c.items;
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(entry, items) {
+  if (!entry.cache_file) return;
+  try {
+    mkdirSync(dirname(entry.cache_file), { recursive: true });
+    const tmp = `${entry.cache_file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ key: cacheKey(entry), fetched_at: new Date().toISOString(), items }));
+    renameSyncWithRetry(tmp, entry.cache_file);
+  } catch (err) {
+    console.warn(`apify: cache write failed for ${entry.name} (${err.code || err.name}: ${err.message})`);
+  }
+}
+
 /** The keyed provider hook. Reads APIFY_TOKEN from the plugin's scoped ctx.env. */
 export default {
   provider: {
@@ -196,7 +230,13 @@ export default {
 
       const opts = { token };
       if (entry.timeout_ms != null) opts.timeoutMs = entry.timeout_ms;
-      const items = await runActor(entry.actor, entry.input || {}, opts);
+      let items = readCache(entry);
+      if (items) {
+        console.log(`apify: ${entry.name} served from cache (${items.length} items), no actor run`);
+      } else {
+        items = await runActor(entry.actor, entry.input || {}, opts);
+        writeCache(entry, items);
+      }
 
       const useLocalJd = entry.field_map.description != null;
       // `local:jds/…` is read back against the data root, so the capture is
