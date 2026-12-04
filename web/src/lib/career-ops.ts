@@ -78,6 +78,11 @@ export function careerOpsRoot(): string {
   );
 }
 
+/** Absolute path to the engine checkout (SYSTEM layer: modes, templates, scripts). */
+export function careerOpsCodeRoot(): string {
+  return resolveCodeRoot(process.cwd(), process.env);
+}
+
 /**
  * Absolute path to a core root script (e.g. doctor, verify-portals). The `.mjs`
  * is assembled here from the bare name so the literal never appears as a direct
@@ -991,13 +996,21 @@ const DEFAULT_EVAL_MODE = "modes/oferta.md";
  * the directory is unreadable or nothing in it looks like an evaluation mode —
  * a wrong-but-working English evaluation beats a run that cannot start.
  */
-function resolveEvalModeFile(root: string, modesDir: string): string {
+function resolveEvalModeFile(roots: string[], modesDir: string): string {
   if (modesDir === "modes") return DEFAULT_EVAL_MODE;
+  for (const root of roots) {
+    const found = findEvalModeIn(root, modesDir);
+    if (found) return found;
+  }
+  return DEFAULT_EVAL_MODE;
+}
+
+function findEvalModeIn(root: string, modesDir: string): string | null {
   let names: string[];
   try {
     names = fs.readdirSync(path.join(root, modesDir));
   } catch {
-    return DEFAULT_EVAL_MODE;
+    return null;
   }
   for (const name of names.sort()) {
     // `_shared.md`, `_profile.md` and friends are includes, never entry points.
@@ -1009,7 +1022,7 @@ function resolveEvalModeFile(root: string, modesDir: string): string {
       /* unreadable file — keep looking */
     }
   }
-  return DEFAULT_EVAL_MODE;
+  return null;
 }
 
 /**
@@ -1061,8 +1074,9 @@ export function readLanguageConfig(): LanguageConfig {
   } catch {
     /* no profile yet, or malformed — defaults are correct */
   }
+  // Fork: a user copy under the data root wins; shipped localized modes live at the code root.
   const modesDir = modesDirs[0];
-  return { output, modesDir, modesDirs, evalModeFile: resolveEvalModeFile(codeRoot, modesDir) };
+  return { output, modesDir, modesDirs, evalModeFile: resolveEvalModeFile([careerOpsRoot(), codeRoot], modesDir) };
 }
 
 export type TriageProfile = {
