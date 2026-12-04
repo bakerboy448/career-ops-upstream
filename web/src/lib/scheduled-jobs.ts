@@ -6,7 +6,7 @@ import {
   readScheduledStore,
   withScheduledStore,
 } from "./scheduled-jobs-store.mjs";
-import { nextScheduledRun } from "./scheduled-cadence.mjs";
+import { cleanWeekdays, nextScheduledRun } from "./scheduled-cadence.mjs";
 import { assertScheduledJobBody } from "./scheduled-job-input.mjs";
 import { cleanPipeline } from "./scheduled-pipeline.mjs";
 import { scheduledStorePath } from "./scheduled-runner-path.mjs";
@@ -39,6 +39,8 @@ export type ScheduledJob = {
   unit: ScheduleUnit;
   /** Scan time limit in minutes; absent = the runner's default. */
   scanTimeoutMinutes?: number;
+  /** Days the job may run, 0 = Sunday, on its timezone's calendar. Absent = every day. */
+  weekdays?: number[];
   pipeline?: ScheduledPipeline;
   createdAt: string;
   updatedAt: string;
@@ -61,7 +63,7 @@ export type JobRun = {
 
 type QueueItem = { id: string; jobId: string; queuedAt: string };
 type Store = { jobs: ScheduledJob[]; runs: JobRun[]; queue: QueueItem[] };
-type JobFields = Pick<ScheduledJob, "name" | "engine" | "filters" | "timezone" | "startAt" | "every" | "unit" | "scanTimeoutMinutes" | "pipeline">;
+type JobFields = Pick<ScheduledJob, "name" | "engine" | "filters" | "timezone" | "startAt" | "every" | "unit" | "scanTimeoutMinutes" | "weekdays" | "pipeline">;
 
 export class ScheduledJobValidationError extends Error {
   constructor(message: string) {
@@ -130,6 +132,12 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
     if (!Number.isFinite(minutes) || minutes <= 0) throw new ScheduledJobValidationError("Invalid scan time limit.");
     scanTimeoutMinutes = Math.min(600, Math.max(5, Math.round(minutes)));
   }
+  let weekdays: number[] | undefined;
+  try {
+    weekdays = input.weekdays === undefined ? base?.weekdays : cleanWeekdays(input.weekdays);
+  } catch (error) {
+    throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid weekdays.");
+  }
   let pipeline: ScheduledPipeline | undefined;
   try {
     pipeline = cleanPipeline(input.pipeline, base?.pipeline) as ScheduledPipeline | undefined;
@@ -137,7 +145,7 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
     throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid pipeline steps.");
   }
 
-  return { name, engine, unit, every, timezone, startAt, filters, ...(scanTimeoutMinutes ? { scanTimeoutMinutes } : {}), ...(pipeline ? { pipeline } : {}) };
+  return { name, engine, unit, every, timezone, startAt, filters, ...(scanTimeoutMinutes ? { scanTimeoutMinutes } : {}), ...(weekdays ? { weekdays } : {}), ...(pipeline ? { pipeline } : {}) };
 }
 
 export function listScheduledJobs(): Pick<Store, "jobs" | "runs"> {
@@ -179,12 +187,14 @@ export async function patchScheduledJob(id: string, raw: unknown): Promise<Sched
     }
     const fields = parseScheduledJobInput(input, current);
     const startChanged = fields.startAt !== current.startAt;
-    const cadenceChanged = fields.every !== current.every || fields.unit !== current.unit || fields.timezone !== current.timezone;
+    const cadenceChanged = fields.every !== current.every || fields.unit !== current.unit || fields.timezone !== current.timezone
+      || String(fields.weekdays ?? "") !== String(current.weekdays ?? "");
     Object.assign(current, fields, input.status ? { status: input.status } : {}, { updatedAt: new Date().toISOString() });
     if (!fields.scanTimeoutMinutes) delete current.scanTimeoutMinutes;
+    if (!fields.weekdays) delete current.weekdays;
     if (!fields.pipeline) delete current.pipeline;
     if (startChanged) current.nextRunAt = fields.startAt;
-    else if (cadenceChanged) current.nextRunAt = nextScheduledRun(current.startAt, fields.every, fields.unit, Date.now(), fields.timezone) || current.nextRunAt;
+    else if (cadenceChanged) current.nextRunAt = nextScheduledRun(current.startAt, fields.every, fields.unit, Date.now(), fields.timezone, fields.weekdays) || current.nextRunAt;
     return current;
   });
 }
