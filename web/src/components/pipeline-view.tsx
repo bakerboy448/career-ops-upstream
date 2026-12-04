@@ -50,7 +50,9 @@ import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, t
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
 
-const SORT_KEYS = ["tracker", "company", "role", "score", "pay", "status", "date", "applied", "posted", "reposted"] as const;
+const SORT_KEYS = ["tracker", "company", "role", "score", "pay", "status", "date", "applied", "posted", "reposted", "changed"] as const;
+// The column headers sort on every key but the status-change date, which only the sort menu offers.
+const HEADER_SORT_KEYS = SORT_KEYS.filter((key) => key !== "changed");
 const VIEWS_KEY = "career-ops:pipeline-views";
 type SortKey = (typeof SORT_KEYS)[number];
 type TranslateFn = ReturnType<typeof useT>;
@@ -79,6 +81,8 @@ function sortColumnLabel(t: TranslateFn, key: SortKey): string {
       return t("posted");
     case "reposted":
       return t("reposted");
+    case "changed":
+      return t("last status change");
   }
 }
 
@@ -87,8 +91,16 @@ function sortColumnLabel(t: TranslateFn, key: SortKey): string {
 const PHONE_SORTS = [
   { value: "score:-1", label: "Score, best first" },
   { value: "score:1", label: "Score, lowest first" },
-  { value: "date:-1", label: "Date, newest first" },
-  { value: "date:1", label: "Date, oldest first" },
+  { value: "date:-1", label: "Evaluated (newest)" },
+  { value: "date:1", label: "Evaluated (oldest)" },
+  { value: "applied:-1", label: "Applied (newest)" },
+  { value: "applied:1", label: "Applied (oldest)" },
+  { value: "posted:-1", label: "Posted (newest)" },
+  { value: "posted:1", label: "Posted (oldest)" },
+  { value: "reposted:-1", label: "Reposted (most recent)" },
+  { value: "reposted:1", label: "Reposted (oldest)" },
+  { value: "changed:-1", label: "Last status change (newest)" },
+  { value: "changed:1", label: "Last status change (oldest)" },
   { value: "company:1", label: "Company, A to Z" },
   { value: "status:1", label: "Status" },
   { value: "pay:-1", label: "Pay, highest first" },
@@ -214,7 +226,7 @@ export function PipelineView({
   const visibleTab = isPending && pendingTab ? pendingTab : tab;
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
-  const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS);
+  const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS, visibleTab);
   const sortKey = resolvedSort.key as SortKey;
   const sortDir = resolvedSort.dir;
   const pPay = parseFloat(params.get("pay") ?? "");
@@ -618,7 +630,7 @@ export function PipelineView({
   const mountedRows = filtered.slice(span.start, span.end);
   const offscreenFailures = offscreenStatusFailures(heldSaves, mountedRows.map((row) => applicationKey(row)));
   // The checkbox, the sortable columns, the commute column when the plugin is there, and the resume column.
-  const columnCount = SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
+  const columnCount = HEADER_SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
   // Same test as the selection bar's selectedRows.length > 0.
   const hasSelection = filtered.some((r) => selected.has(applicationKey(r)));
 
@@ -989,7 +1001,7 @@ export function PipelineView({
           </fieldset>
         )}
         {visibleTab !== "INBOX" && (
-          <label className="inline-flex items-center gap-2 text-xs text-muted lg:hidden">
+          <label className="inline-flex items-center gap-2 text-xs text-muted">
             Sort
             <select
               aria-label="Sort tracked roles"
@@ -1346,7 +1358,7 @@ export function PipelineView({
                     onChange={() => setSelected(allSelected ? new Set() : new Set(filteredKeys))}
                   />
                 </th>
-                {SORT_KEYS.map((k) => (
+                {HEADER_SORT_KEYS.map((k) => (
                   <th
                     key={k}
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
