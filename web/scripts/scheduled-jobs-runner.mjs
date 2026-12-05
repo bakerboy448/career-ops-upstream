@@ -149,7 +149,7 @@ function listOrFallback(jobList, portalsList) {
   return Array.isArray(portalsList) ? portalsList : [];
 }
 
-function writeJobPortals(root, job) {
+export function writeJobPortals(root, job) {
   if (!isSafeScheduledId(job.id)) throw new Error("Invalid scheduled job identifier.");
   const portalsPath = path.join(root, "portals.yml");
   const base = yaml.load(fs.readFileSync(portalsPath, "utf8"));
@@ -180,9 +180,12 @@ function writeJobPortals(root, job) {
   };
 
   const tempDir = path.join(root, "data", "tmp");
-  fs.mkdirSync(tempDir, { recursive: true });
+  // The overlay carries the user's own title and location filters. Owner-only
+  // permissions while it lives under data/tmp, the same rule the PII token map
+  // follows: another account on a shared machine has no business reading it.
+  fs.mkdirSync(tempDir, { recursive: true, mode: 0o700 });
   const tempPath = path.join(tempDir, `scheduled-${job.id}-${randomUUID()}.yml`);
-  fs.writeFileSync(tempPath, yaml.dump(base, { lineWidth: 120, noRefs: true }), "utf8");
+  fs.writeFileSync(tempPath, yaml.dump(base, { lineWidth: 120, noRefs: true }), { encoding: "utf8", mode: 0o600 });
   return tempPath;
 }
 
