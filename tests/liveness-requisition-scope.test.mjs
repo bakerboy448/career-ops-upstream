@@ -225,13 +225,13 @@ test('machine-readable verdicts and the liveness log keep their shape', async (t
   const logPath = join(fx.root, 'data', 'liveness-checks.tsv');
   assert.ok(existsSync(logPath), out);
   const log = readFileSync(logPath, 'utf-8').trim().split('\n');
-  assert.equal(log[0], 'url\tchecked_at\tresult');
+  assert.equal(log[0], 'url\tchecked_at\tresult\treason');
   const rows = log.slice(1).map((l) => l.split('\t'));
-  for (const row of rows) assert.equal(row.length, 3, row.join(' | '));
+  for (const row of rows) assert.ok(row.length >= 3 && row.length <= 4, row.join(' | '));
   assert.deepEqual(
-    rows.map(([url, , result]) => [url, result]).sort(),
+    rows.filter(([, , result]) => result !== 'uncertain').map(([url, , result]) => [url, result]).sort(),
     [[URL.appliedOpen, 'active'], [URL.expired, 'expired'], [URL.rejectedOpen, 'active']].sort(),
-    'uncertain is not recorded',
+    'a conclusive verdict is recorded as before',
   );
 });
 
@@ -254,6 +254,14 @@ test('a recording run never touches an inherited CAREER_OPS_SCAN_HISTORY', (t) =
   assert.match(readFileSync(fixtureHistory, 'utf-8'), /\tskipped_expired\t/, `the fixture history records the verdict:\n${out}`);
 });
 
+// The fork's scan history releases an expired pin after 7 days, so the fixture
+// rows stay inside that window.
+const daysAgo = (n) => {
+  const d = new Date(`${localToday()}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+};
+
 test('an inherited CAREER_OPS_PORTALS does not change what a recording run writes', (t) => {
   const fx = fixtureRoot(t);
   // The expired posting closed once and was relisted. With no portals.yml the
@@ -262,8 +270,8 @@ test('an inherited CAREER_OPS_PORTALS does not change what a recording run write
   // add a second one.
   const fixtureHistory = join(fx.root, 'data', 'scan-history.tsv');
   const historyText = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\n'
-    + `${URL.expired}\t2026-09-02\tgreenhouse\tBackend Engineer\tGlobex\tskipped_expired\tRemote\n`
-    + `${URL.expired}\t2026-10-02\tgreenhouse\tBackend Engineer\tGlobex\tadded\tRemote\n`;
+    + `${URL.expired}\t${daysAgo(3)}\tgreenhouse\tBackend Engineer\tGlobex\tskipped_expired\tRemote\n`
+    + `${URL.expired}\t${daysAgo(2)}\tgreenhouse\tBackend Engineer\tGlobex\tadded\tRemote\n`;
   writeFileSync(fixtureHistory, historyText);
   const outsideDir = mkdtempSync(join(tmpdir(), 'career-ops-liveness-scope-portals-'));
   t.after(() => rmSync(outsideDir, { recursive: true, force: true }));
@@ -306,7 +314,7 @@ test('the web reads the same evidence, and only for rows with no recorded applic
   const state = (url) => awaitingAge(postingFactsForUrl(index, url), today).open.state;
   assert.equal(state(URL.rejectedOpen), 'open');
   assert.equal(state(URL.expired), 'closed');
-  assert.equal(state(URL.uncertain), 'unchecked');
+  assert.equal(state(URL.uncertain), 'uncertain');
   assert.equal(state(URL.noCandidacy), 'unchecked', 'a --no-record run leaves no trace');
   assert.match(ageLabels(awaitingAge(postingFactsForUrl(index, URL.rejectedOpen), today)).open, /^Open, checked /);
 
