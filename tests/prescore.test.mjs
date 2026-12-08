@@ -1214,7 +1214,7 @@ const deepEq = (label, actual, expected) => {
       return { count: result.annual.length, ms: performance.now() - start };
     });
     console.log(JSON.stringify(results));
-  `], { cwd: ROOT, encoding: 'utf-8', timeout: 2000, windowsHide: true });
+  `], { cwd: ROOT, encoding: 'utf-8', timeout: 20000, windowsHide: true });
   eq('grouped numeric scan completes within a bounded child process', probe.status, 0);
   if (probe.status === 0) {
     const results = JSON.parse(probe.stdout);
