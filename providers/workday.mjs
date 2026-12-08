@@ -15,6 +15,7 @@ import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetr
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
 import { WORD_PREFIX, STEM_PREFIX, AND_SEPARATOR } from '../title-keywords.mjs';
+import { fetchResponseViaCurl } from './_curl-fetch.mjs';
 
 // Why one paginated pass (the unfaceted root crawl, or one facet-split slice)
 // stopped. COMPLETE covers both "ran out of pages" and "hit the offset
@@ -161,7 +162,47 @@ function breakerError() {
   return err;
 }
 
+// Switch for the curl transport: Workday's Cloudflare front answers Node's TLS
+// client with a managed challenge (HTTP 429, cf-mitigated: challenge) while stock
+// curl through the same egress proxy is served. Off unless the deployment sets
+// CAREER_OPS_WORKDAY_CURL=1. Needs the trusted egress proxy; without one the
+// Node transport is used.
+export function workdayCurlEnabled(env = process.env) {
+  return env.CAREER_OPS_WORKDAY_CURL === '1';
+}
+
+// Curl sends its own default User-Agent; only the JSON content headers pass, so
+// the browser-like UA and language headers are never attached to a curl request.
+const CURL_HEADER_ALLOWLIST = new Set(['content-type', 'accept']);
+
+function transportOpts(opts) {
+  if (!workdayCurlEnabled()) return opts;
+  const headers = Object.fromEntries(
+    Object.entries(opts?.headers ?? {}).filter(([name]) => CURL_HEADER_ALLOWLIST.has(name.toLowerCase())),
+  );
+  return { ...opts, headers, viaCurl: true };
+}
+
+/**
+ * fetch() for a single Workday CXS request made outside the scanner (liveness
+ * check, JD read). Same switch and header rule as the scan transport, so those
+ * paths are not challenged while the scan is served.
+ *
+ * @param {string} url
+ * @param {RequestInit & { timeoutMs?: number }} [init]
+ * @returns {Promise<Response>}
+ */
+export async function workdayFetch(url, init = {}, fetchImpl = globalThis.fetch) {
+  if (workdayCurlEnabled()) {
+    const viaCurl = await fetchResponseViaCurl(url, transportOpts(init));
+    if (viaCurl !== undefined) return viaCurl;
+  }
+  const { timeoutMs: _timeoutMs, ...fetchInit } = init;
+  return fetchImpl(url, fetchInit);
+}
+
 function wdFetchJson(ctx, url, opts, policy = RETRY_POLICY) {
+  opts = transportOpts(opts);
   const key = workdayTenantKey(url);
   const budgetKey = workdayBudgetKey(url);
   let state = tenantRetryState.get(budgetKey);
@@ -1945,14 +1986,14 @@ export default {
     if (!detailUrl) { job.locationUnresolved = true; return; }
     let json;
     try {
-      json = await ctx.fetchJson(detailUrl, {
+      json = await ctx.fetchJson(detailUrl, transportOpts({
         redirect: 'error',
         headers: {
           accept: 'application/json',
           'user-agent': BROWSER_LIKE_USER_AGENT,
           'accept-language': 'en-US,en;q=0.9',
         },
-      });
+      }));
     } catch (err) {
       job.locationUnresolved = true;
       // 404: the posting was taken down after the list was read. Expected.
