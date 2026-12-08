@@ -1,0 +1,5 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Disabled on the fork: dependency bumps come from upstream's Dependabot config through the upstream rebase.",
+  "enabled": false
+}

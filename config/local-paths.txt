@@ -1,0 +1,3 @@
+.pre-commit-config.yaml
+FORK.md
+renovate.json

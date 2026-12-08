@@ -1,0 +1,34 @@
+name: Upstream rebase alert
+
+# Opens or updates an "Upstream rebase failed" issue when the daily
+# "Upstream rebase" run fails; GitHub emails the repo owner. Kept apart from
+# the rebase workflow so that workflow never gets issues: write.
+# workflow_dispatch runs the same step against this run for a one-off test.
+on:
+  workflow_run:
+    workflows: ['Upstream rebase']
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  alert:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: [self-hosted, Linux, X64, hetzner]
+    timeout-minutes: 5
+    steps:
+      - name: Open or update the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.event.workflow_run.html_url || format('{0}/{1}/actions/runs/{2} (manual test)', github.server_url, github.repository, github.run_id) }}
+        run: |
+          title='Upstream rebase failed'
+          body="The scheduled upstream rebase failed: $RUN_URL"
+          n=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 100 --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$n" ]; then
+            gh issue comment "$n" -R "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

@@ -1,0 +1,44 @@
+name: Deploy to T16
+
+# Deploys fork main to the three web containers on pihole-home-t16 once its
+# Fork CI run is green. The host side is dockergit scripts/career-ops/deploy.sh:
+# a busy host (a career-ops unit, an in-container batch-runner, or a hand build)
+# defers, and the next schedule tick retries. It never stops a running job.
+on:
+  workflow_run:
+    workflows: [Fork CI]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-t16
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, Linux, X64, pi-home-career-ops]
+    timeout-minutes: 45
+    steps:
+      - name: Deploy main head if its Fork CI run is green
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          # The newest push run of Fork CI on main for this exact SHA decides; a
+          # failed rerun after a green one blocks the deploy.
+          read -r status conclusion < <(gh api "repos/$REPO/actions/workflows/fork-ci.yml/runs?branch=main&event=push&head_sha=$head&per_page=1" \
+            --jq '(.workflow_runs[0] // {status: "none", conclusion: "none"}) | "\(.status) \(.conclusion // "none")"')
+          if [[ "$status" != completed || "$conclusion" != success ]]; then
+            echo "main $head: Fork CI $status/$conclusion; nothing to deploy"
+            exit 0
+          fi
+          bash /opt/dockergit/scripts/career-ops/deploy.sh "$head" | tee -a "$GITHUB_STEP_SUMMARY"
