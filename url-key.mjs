@@ -226,6 +226,11 @@ const AGGREGATOR_SUPPLEMENT = [
   // Public job banks run by a state.
   'illinoisjoblink.illinois.gov', // job bank
   'joblink.delaware.gov', // job bank
+  'passwp.com',           // board
+  'jobs.anitab.org',      // association board
+  'jobs4women.net',       // board
+  'randstadusa.com',      // staffing-agency board
+  'jobsinforex.com',      // board
   // Venture-capital portfolio boards.
   'jobs.airtree.vc',      // portfolio board
   'jobs.dawncapital.com', // portfolio board
@@ -426,6 +431,14 @@ function parseAggregator(raw) {
   // board, so only the board's path tells it apart from an employer's.
   if (!domain && /^jobs(\.eu)?\.lever\.co$/.test(host) && url.pathname.split('/')[1]?.toLowerCase() === 'jobgether') {
     domain = 'jobgether.com';
+  }
+  // Google Jobs is a search-result vertical on google.com/search. Google's own
+  // careers pages sit on the same host under /about/careers, so only the
+  // search path with the jobs vertical marks it.
+  if (!domain && /^(www\.)?google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})$/.test(host) && url.pathname === '/search'
+      && (url.searchParams.get('udm') === '8' || /(^|;)jobs\b/.test(url.searchParams.get('ibp') || '')
+        || url.searchParams.has('htidocid'))) {
+    domain = 'google.com';
   }
   return domain ? { url, domain } : null;
 }
