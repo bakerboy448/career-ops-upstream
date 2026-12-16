@@ -106,10 +106,13 @@ REPORTS_DIR="$DATA_ROOT/reports"
 # The runner's own bookkeeping (input, state, logs, locks) stays beside the
 # script. reserve-report-num.mjs and merge-tracker.mjs read batch-state.tsv
 # there too, and a data root's own copy beside it (resolveBatchStatePaths), and
-# both skip report numbers recorded as failed. The variable still names the file for every worker, and
+# both skip report numbers recorded as failed. The variable names the file this
+# runner writes (under the data root): naming the checkout's copy made both
+# scripts read a file that does not exist and reissue a failed row's number.
+# It still names the file for every worker, and
 # learn.mjs reads it to tell a batch worker. Built from PROJECT_DIR, which is
 # the form node can open under Git Bash (see above).
-export CAREER_OPS_BATCH_STATE="$PROJECT_DIR/batch/batch-state.tsv"
+export CAREER_OPS_BATCH_STATE="$STATE_FILE"
 # Workers run unattended, so nobody can confirm a change to the user's standing
 # rules. modes/_shared.md tells an agent that sees this flag not to write them.
 export CAREER_OPS_HEADLESS=1
