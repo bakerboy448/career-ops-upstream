@@ -147,6 +147,7 @@ RATE_LIMIT_SLEEP=300
 WORKER_TIMEOUT=1800
 THIN_ACTION=webfetch   # webfetch | skip | browser-extract: what to do when the JD is still empty after the prefetch and the ATS API fallback
 LIVENESS_GATE=false   # --liveness-gate: run check-liveness.mjs before each worker and skip a posting it finds closed
+STALE_REQ_DAYS=180    # --stale-days: a posting dated this many days back or more is skipped; 0 turns it off
 BATCH_PAUSED=false
 EVIDENCE_FRESHNESS_JSON=""   # set once per run by check_evidence_freshness
 STATUS_ONLY=false
@@ -207,6 +208,10 @@ Options:
                        skipped ("posting closed (liveness)") and listed in the run
                        summary; a check that cannot decide (network error, blocked
                        page, no browser) lets the worker run
+  --stale-days N       A posting whose JD carries a posting date N or more days old is
+                       skipped ("stale requisition"), whatever its page still shows.
+                       Only the JD text the runner has before a worker starts is
+                       read (default: 180; 0 turns it off)
   --rate-limit-sleep N Maximum adaptive retry delay in seconds; 0 pauses immediately
                        (default: 300; range: 0–2147483647; claude and grok)
   --status             Show batch progress and a per-job table, then exit
@@ -303,6 +308,19 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --liveness-gate) LIVENESS_GATE=true; shift ;;
+    --stale-days)
+      if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: --stale-days must be a non-negative integer (days)."
+        exit 1
+      fi
+      STALE_REQ_DAYS="${2#"${2%%[!0]*}"}"
+      STALE_REQ_DAYS="${STALE_REQ_DAYS:-0}"
+      if [[ ${#STALE_REQ_DAYS} -gt 19 ]] || { [[ ${#STALE_REQ_DAYS} -eq 19 ]] && [[ "$STALE_REQ_DAYS" > 9223372036854775807 ]]; }; then
+        echo "ERROR: --stale-days must be at most 9223372036854775807 days."
+        exit 1
+      fi
+      shift 2
+      ;;
     --worker-timeout)
       if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
         echo "ERROR: --worker-timeout must be a non-negative integer (seconds)."
@@ -1025,6 +1043,39 @@ liveness_gate_check() {
     return 3
   fi
   return 0
+}
+
+# A JD dated long ago is a requisition an aggregator or an ATS kept online, and
+# its page still reads as active. When its labelled posting date (posting-age.mjs)
+# is STALE_REQ_DAYS or more days old, prints "stale requisition (posted <date>,
+# <n> days old)" and returns 3. Every other case prints nothing and returns 0: no
+# date, a recent date, or the check off. CAREER_OPS_TODAY pins the day for tests.
+stale_requisition_reason() {
+  local jd_file="$2"
+  (( STALE_REQ_DAYS > 0 )) || return 0
+  [[ -s "$jd_file" && -f "$PROJECT_DIR/posting-age.mjs" ]] || return 0
+  local age posted
+  IFS=$'\t' read -r age posted < <(node "$PROJECT_DIR/posting-age.mjs" "$jd_file" ${CAREER_OPS_TODAY:+--today "$CAREER_OPS_TODAY"} 2>/dev/null)
+  [[ "$age" =~ ^[0-9]+$ ]] || return 0
+  (( age >= STALE_REQ_DAYS )) || return 0
+  printf 'stale requisition (posted %s, %s days old)' "$posted" "$age"
+  return 3
+}
+
+# Stale decision on the JD held before the liveness check, so a stale posting
+# never waits on liveness. It reads a guarded copy: the guard strips hidden
+# text, which must not be able to fake a posting date. A guard failure returns
+# 0 and leaves the decision to the gates after liveness.
+early_stale_check() {
+  local jd_file="$2" copy rc=0 out=""
+  [[ -s "$jd_file" ]] || return 0
+  copy="$(mktemp "${TMPDIR:-/tmp}/batch-jd-stale.XXXXXX")" || return 0
+  if cp "$jd_file" "$copy" && guard_jd_file "$copy"; then
+    out=$(stale_requisition_reason "$1" "$copy") || rc=$?
+  fi
+  rm -f "$copy" "${copy}.verdict" "${copy}.clean"
+  printf '%s' "$out"
+  return "$rc"
 }
 
 # Posting integrity gate (#46). Runs posting-guard.mjs over the prefetched JD
@@ -1969,6 +2020,20 @@ process_offer() {
   # the known ATS API hosts it resolves from the URL, so a private or unknown
   # host is a miss (exit 1), not a request.
   local jd_closed_note="$jd_rescue_closed_note"
+  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" && -s "$jd_file" ]]; then
+    local early_stale_out early_stale_rc=0 early_stale_now
+    early_stale_out=$(early_stale_check "$url" "$jd_file") || early_stale_rc=$?
+    if (( early_stale_rc == 3 )); then
+      early_stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      quarantine_attempt_artifacts stale-requisition
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$early_stale_now" "-" "-" "$early_stale_out" "$retries" || true
+      log_discard "$id" "$url" "$early_stale_out"
+      release_report_num "$report_num"
+      rm -f "$jd_file"
+      echo "    ⏭️  $early_stale_out — no worker spawned"
+      return 0
+    fi
+  fi
   if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
     local _lv_reason _lv_rc=0
     _lv_reason=$(liveness_gate_check "$url") || _lv_rc=$?
@@ -2140,6 +2205,24 @@ process_offer() {
     jd_guard_verdict=$(head -n 1 "${jd_file}.verdict")
     rm -f "${jd_file}.verdict"
     echo "    🛡️  Posting guard: $jd_guard_verdict"
+  fi
+
+  # Stale requisition gate: a posting dated long ago is skipped, never scored.
+  # The report number goes back.
+  if [[ -s "$jd_file" ]]; then
+    local stale_out stale_rc=0
+    stale_out=$(stale_requisition_reason "$url" "$jd_file") || stale_rc=$?
+    if (( stale_rc == 3 )); then
+      local stale_now
+      stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      quarantine_attempt_artifacts stale-requisition
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$stale_now" "-" "-" "$stale_out" "$retries" || true
+      log_discard "$id" "$url" "$stale_out"
+      release_report_num "$report_num"
+      rm -f "$jd_file"
+      echo "    ⏭️  $stale_out — no worker spawned"
+      return 0
+    fi
   fi
 
   # Liveness gate: a worker that only discovers "JD file contained a 'Job Not
