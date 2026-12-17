@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  companyTypeOf, resolvePackageConstants, resolveRules, resolveWeights,
+  companyTypeOf, readScoringRules, resolvePackageConstants, resolveRules, resolveWeights,
 } from '../lib/scoring-profile.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -143,4 +143,45 @@ test('shortlist: --min defaults to scoring.apply_bar', () => {
   assert.equal(base.minFit, 4);
   const over = runWith('scoring:\n  apply_bar: 4.5\n', 'shortlist.mjs', ['--json'], rows);
   assert.equal(over.minFit, 4.5);
+});
+
+test('saved companies in portals.yml count as preferred employers, beside the profile rule', () => {
+  const root = mkdtempSync(join(tmpdir(), 'co-scoring-tracked-'));
+  const saved = process.env.CAREER_OPS_PORTALS;
+  delete process.env.CAREER_OPS_PORTALS;
+  try {
+    mkdirSync(join(root, 'config'), { recursive: true });
+    writeFileSync(join(root, 'config', 'profile.yml'), 'scoring:\n  rules:\n    preferred_employer: Globex\n');
+    writeFileSync(join(root, 'portals.yml'), [
+      'tracked_companies:',
+      '  - name: Acme Labs',
+      '    careers_url: https://jobs.example.test/acme',
+      '  - name: Initech',
+      '    enabled: false',
+      '',
+    ].join('\n'));
+    const rules = readScoringRules(root);
+    assert.equal(rules.preferred_employer.test('Acme Labs'), true);
+    assert.equal(rules.preferred_employer.test('  acme   labs '), true);
+    assert.equal(rules.preferred_employer.test('Globex Corp'), true);
+    // Inverse case: a disabled saved company is rejected.
+    assert.equal(rules.preferred_employer.test('Initech'), false);
+    assert.equal(rules.preferred_employer.test('Umbrella'), false);
+    assert.equal(rules.preferred_employer.test(''), false);
+  } finally {
+    if (saved === undefined) delete process.env.CAREER_OPS_PORTALS;
+    else process.env.CAREER_OPS_PORTALS = saved;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('with no portals.yml the preferred employer rule is the profile rule alone', () => {
+  const root = mkdtempSync(join(tmpdir(), 'co-scoring-no-portals-'));
+  try {
+    mkdirSync(join(root, 'config'), { recursive: true });
+    writeFileSync(join(root, 'config', 'profile.yml'), 'name: x\n');
+    assert.equal(readScoringRules(root).preferred_employer.test('Acme Labs'), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
