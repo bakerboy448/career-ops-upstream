@@ -2492,10 +2492,16 @@ process_offer() {
         # batch-runner's own cwd (and its $PROJECT_DIR script calls) unchanged. Only
         # when the split is active, so single-root runs call claude directly.
         local claude_raw="$log_file.raw"
+        # With CLAUDE_CODE_OAUTH_TOKEN_FALLBACK set, a usage-limit failure retries
+        # once on that token (lib/claude-fallback.mjs). Unset: plain claude.
+        local claude_cmd=(claude)
+        if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN_FALLBACK:-}" ]]; then
+          claude_cmd=(node "${SCRIPT_DIR:-.}/../scripts/claude-fallback.mjs" claude)
+        fi
         if [[ "${DATA_ROOT:-}" != "${PROJECT_DIR:-}" ]]; then
-          ( cd "$DATA_ROOT" && run_worker claude "${claude_args[@]}" ) > "$claude_raw" 2>&1 || exit_code=$?
+          ( cd "$DATA_ROOT" && run_worker "${claude_cmd[@]}" "${claude_args[@]}" ) > "$claude_raw" 2>&1 || exit_code=$?
         else
-          run_worker claude "${claude_args[@]}" > "$claude_raw" 2>&1 || exit_code=$?
+          run_worker "${claude_cmd[@]}" "${claude_args[@]}" > "$claude_raw" 2>&1 || exit_code=$?
         fi
         node "${SCRIPT_DIR:-.}/claude-json-log.mjs" "$claude_raw" "$log_file" "${RESOLVED_MODEL:-}" 2>/dev/null \
           || cp "$claude_raw" "$log_file"

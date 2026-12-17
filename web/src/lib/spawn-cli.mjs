@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import path from "node:path";
+import { resolveCodeRoot } from "./core/code-root.mjs";
 import { fenceArgs } from "./cli-fencing.mjs";
 import { assertPiVersionSupported } from "./cli-fencing-probe.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
@@ -98,7 +100,14 @@ function spawnFenced(binPath, args, options, fencing, gemini) {
   // On Windows an npm-installed CLI is a script shim spawn() cannot run without a
   // shell, so launch the .js/.exe it wraps (a no-op elsewhere; cli-launch.mjs).
   // After fencing, so the fencers see the CLI's own argv rather than node's.
-  const launch = prepareCliLaunch(binPath, fencedArgs);
+  let launch = prepareCliLaunch(binPath, fencedArgs);
+  // Usage-limit fallback (lib/claude-fallback.mjs): with a fallback token set, a
+  // claude call that hits the limit retries once on it. POSIX only; unset, no change.
+  const spawnEnv = options?.env ?? process.env;
+  if (fencing.cliId === "claude" && spawnEnv.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK && process.platform !== "win32") {
+    const wrapper = path.join(/* turbopackIgnore: true */ resolveCodeRoot(process.cwd(), process.env), "scripts", `claude-fallback${".mjs"}`);
+    launch = { command: process.execPath, args: [wrapper, launch.command, ...launch.args] };
+  }
   // windowsHide: on Windows a child attaches to the parent's console. A
   // long-lived dev server whose console has gone stale then kills EVERY child
   // at DLL init with 0xC0000142 (STATUS_DLL_INIT_FAILED), in ~20 ms and with no

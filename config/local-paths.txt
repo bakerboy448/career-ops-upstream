@@ -1,3 +1,5 @@
 .pre-commit-config.yaml
 FORK.md
 renovate.json
+lib/claude-fallback.mjs
+scripts/claude-fallback.mjs
