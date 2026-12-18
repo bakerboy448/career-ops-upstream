@@ -54,9 +54,8 @@ function classifyArchetype(archetype, rules) {
 
 function classifySeniority(row, rules) {
   const title = row.role || '';
-  const discard = (row.discard_reasons || []).join(' ');
   const hardStops = (row.hard_stops || []).join(' \n ');
-  if (/seniority_mismatch|downlevel/i.test(discard) || rules.below_floor_signal.test(hardStops)) return 'belowFloorGrind';
+  if (rules.below_floor_signal.test(hardStops)) return 'belowFloorGrind';
   if (rules.senior_title.test(title)) return 'seniorOrLead';
   if (rules.below_floor_title.test(title)) return 'belowFloorGrind';
   return 'unknown';
