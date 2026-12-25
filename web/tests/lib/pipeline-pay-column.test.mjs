@@ -23,7 +23,7 @@ test("the pay and pay-source filters read ?pay= and ?src= and count as filtering
 });
 
 test("the pay column is hidden on a phone and the page passes the profile floor", () => {
-  assert.match(view, /k === "tracker" \|\| k === "role" \|\| k === "pay"\) && "max-sm:hidden"/);
+  assert.match(view, /k === "pay" && "max-sm:hidden"/);
   assert.match(page, /payFloor=\{profile\.floor\}/);
   assert.match(page, /payCurrency=\{profile\.currency\}/);
 });
